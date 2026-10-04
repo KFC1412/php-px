@@ -1,0 +1,65 @@
+# ============================================================
+# 羽毛球培训系统 - 根目录伪静态与安全配置
+# 环境：Apache 虚拟主机（2.2 / 2.4 + PHP-FPM 均兼容）
+#
+# 设计原则（避免"整站 500"）：
+#   1) 所有依赖模块的指令一律用 <IfModule> 包裹 —— 模块未加载时自动跳过，不报错；
+#   2) 不使用 Options 指令 —— 主机 AllowOverride 未放开 Options 时该指令会直接 500；
+#      目录浏览防护改由各目录的 index 文件与主机默认配置承担；
+#   3) 兼容 Apache 2.2（Order/Deny）与 2.4（Require），两者都写在 IfModule 里；
+#   4) FilesMatch 只能匹配"文件名"，不能匹配路径，
+#      因此目录级保护放到各自目录的 .htaccess（见 db/.htaccess、upload/.htaccess）。
+# ============================================================
+
+# ============ 默认字符集 ============
+AddDefaultCharset UTF-8
+
+# ============ 默认首页 ============
+<IfModule mod_dir.c>
+    DirectoryIndex index.php index.html
+</IfModule>
+
+# ============ URL 重写（伪静态） ============
+# 公告详情：/news-1.html → news.php?id=1
+# 不要写死 RewriteBase /：不设置时，相对替换目标会自动以本 .htaccess 所在目录为基准，
+# 因此项目部署在根目录或任意子目录都能正确工作。
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    RewriteRule ^news-([0-9]+)\.html$ news.php?id=$1 [L,QSA]
+
+    # ---- 强制 HTTPS（已启用；要临时关闭只需给下面 3 行行首加 #）----
+    # 为什么必须有：手机用 http:// 打开本站时，浏览器会**硬性禁止**网页调用摄像头
+    # （安全上下文限制，与任何代码无关）→ 学员端「扫一扫」点了毫无反应。
+    # 也就是说「服务器装了证书」还不够，必须让学员**实际经 https 访问**。
+    # ⚠️ 本地调试（http://127.0.0.1）已被下面的 RewriteCond 豁免，无需改动。
+    # ⚠️ 若前面还有 Nginx/CDN 卸载 TLS，%{HTTPS} 恒为 off，此时改用：
+    #     RewriteCond %{HTTP:X-Forwarded-Proto} !https
+    RewriteCond %{HTTPS} off
+    RewriteCond %{HTTP_HOST} !^(localhost|127\.0\.0\.1)(:[0-9]+)?$ [NC]
+    RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
+</IfModule>
+
+# ============ 安全防护：禁止访问敏感文件 ============
+# 说明：FilesMatch 匹配的是文件名（不含路径），所以这里按"文件名/扩展名"精确拦截。
+#       目录级拦截见 db/.htaccess 与 upload/.htaccess。
+<FilesMatch "(^\.|\.(sql|db|sqlite|sqlite3|md|log|bak|old|save|swp|ini|sh|bat|lock)$)">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+# 禁止直接访问配置文件 / 初始化脚本（避免被直接请求触发重置数据库）
+<FilesMatch "^(config\.php|init\.php|init\.sql|\.(htaccess|htpasswd))$">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>

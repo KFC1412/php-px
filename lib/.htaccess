@@ -1,0 +1,21 @@
+# ============================================================
+# lib 目录安全策略：本目录只存放服务端 PHP 库，一律禁止通过 HTTP 访问
+#
+# 目录内容：
+#   lib/qr.php             二维码生成封装（被各页面 require_once 引用）
+#   lib/qrcode/qrcode.php  二维码底层库（MIT, Kazuhiko Arase）
+#
+# 这些文件只应由 PHP 内部 require/include 使用，直接请求没有任何意义，
+# 且暴露第三方库文件路径不利于安全，故整体拒绝。
+#
+# 注意：目录级保护必须写在本目录的 .htaccess 里，
+#       根目录 .htaccess 的 <FilesMatch> 只匹配文件名、匹配不到路径。
+# ============================================================
+
+<IfModule mod_authz_core.c>
+    Require all denied
+</IfModule>
+<IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+</IfModule>

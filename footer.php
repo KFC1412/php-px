@@ -1,0 +1,110 @@
+</div>
+<div class="footer">
+    <?php
+        $_copy = site_config('copyright') ?: (site_config('site_name') . ' &copy; ' . date('Y'));
+        $_icp  = site_config('icp');
+    ?>
+    <?= xclean($_copy) ?>
+    <?php if ($_icp !== ''): ?>
+        · <a href="https://beian.miit.gov.cn/" target="_blank" style="color:#999"><?= xclean($_icp) ?></a>
+    <?php endif; ?>
+    · <span style="color:#999"><?= xclean(app_ver_text()) ?></span>
+</div>
+
+<!-- ============ 前台通用模态弹窗（课程/教练详情 AJAX） ============ -->
+<div id="modal-mask" style="display:none;position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.5);z-index:1000;" onclick="closeModal()"></div>
+<div id="modal-box" style="display:none;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:#fff;padding:16px;border:1px solid #ddd;max-width:480px;width:92%;max-height:80vh;overflow:auto;z-index:1001;box-shadow:0 4px 16px rgba(0,0,0,0.2);">
+    <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #eee;padding-bottom:8px;margin-bottom:12px;">
+        <h3 id="modal-title" style="margin:0;font-size:16px;"></h3>
+        <span style="cursor:pointer;color:#999;font-size:20px;" onclick="closeModal()">×</span>
+    </div>
+    <div id="modal-body"></div>
+</div>
+
+<script>
+// 通用模态弹窗函数（原生 JS，不依赖任何框架）
+function openModal(title, html) {
+    document.getElementById('modal-title').innerText = title;
+    document.getElementById('modal-body').innerHTML = html;
+    document.getElementById('modal-mask').style.display = 'block';
+    document.getElementById('modal-box').style.display = 'block';
+}
+function closeModal() {
+    document.getElementById('modal-mask').style.display = 'none';
+    document.getElementById('modal-box').style.display = 'none';
+    document.getElementById('modal-title').innerText = '';
+    document.getElementById('modal-body').innerHTML = '';
+}
+
+// 课程详情 AJAX
+function showCourseDetail(id) {
+    openModal('课程详情', '<div style="text-align:center;color:#999;padding:20px;">加载中…</div>');
+    var x = new XMLHttpRequest();
+    x.open('GET', '<?= site_url('ajax_get_course.php') ?>?id=' + id, true);
+    x.onreadystatechange = function() {
+        if (x.readyState !== 4) return;
+        try {
+            var r = JSON.parse(x.responseText);
+            if (r.code !== 0) { openModal('提示', '<div style="color:#c62828">' + (r.msg || '加载失败') + '</div>'); return; }
+            var d = r.data;
+            var html = '<table class="grid" style="width:100%">'
+                + '<tr><th style="width:90px">课程名称</th><td>' + escapeHtml(d.name) + '</td></tr>'
+                + '<tr><th>课程类型</th><td><span class="badge blue">' + escapeHtml(d.type) + '</span></td></tr>'
+                + '<tr><th>课程价格</th><td class="hl-green" style="font-weight:bold">¥' + d.price.toFixed(2) + '</td></tr>'
+                + '<tr><th>课程介绍</th><td>' + nl2br(escapeHtml(d.desc)) + '</td></tr>'
+                + '</table>'
+                + '<div class="btnbar"><a href="<?= site_url('trial_book.php') ?>?course_id=' + id + '" class="btn">预约体验课</a><button class="gray" onclick="closeModal()">关闭</button></div>';
+            openModal(d.name + ' - 课程详情', html);
+        } catch (e) {
+            openModal('提示', '<div style="color:#c62828">解析失败</div>');
+        }
+    };
+    x.send();
+}
+
+// 教练详情 AJAX
+function showCoachDetail(id) {
+    openModal('教练详情', '<div style="text-align:center;color:#999;padding:20px;">加载中…</div>');
+    var x = new XMLHttpRequest();
+    x.open('GET', '<?= site_url('ajax_get_coach.php') ?>?id=' + id, true);
+    x.onreadystatechange = function() {
+        if (x.readyState !== 4) return;
+        try {
+            var r = JSON.parse(x.responseText);
+            if (r.code !== 0) { openModal('提示', '<div style="color:#c62828">' + (r.msg || '加载失败') + '</div>'); return; }
+            var d = r.data;
+            // 任职类型/级别：未设置时（后端统一给「未设置」/「—」）不渲染空行，避免公开页面出现无信息量的行
+            var extra = '';
+            if (d.job && d.job !== '未设置') extra += '<tr><th>任职类型</th><td>' + escapeHtml(d.job) + '</td></tr>';
+            if (d.level && d.level !== '—') extra += '<tr><th>级别</th><td>' + escapeHtml(d.level) + '</td></tr>';
+            var html = '<table class="grid" style="width:100%">'
+                + '<tr><th style="width:90px">头像</th><td>' + (d.avatar ? '<img src="' + d.avatar + '" alt="" style="max-width:160px;max-height:160px;border:1px solid #ddd;">' : '<div style="width:120px;height:120px;background:#eee;line-height:120px;text-align:center;color:#999;">无图</div>') + '</td></tr>'
+                + '<tr><th>姓名</th><td>' + escapeHtml(d.name) + '</td></tr>'
+                + '<tr><th>擅长项目</th><td>' + escapeHtml(d.skill) + '</td></tr>'
+                + extra
+                + '<tr><th>个人简介</th><td>' + nl2br(escapeHtml(d.intro)) + '</td></tr>'
+                + '<tr><th>状态</th><td><span class="badge ' + (d.status === '在职' ? 'green' : 'gray') + '">' + escapeHtml(d.status) + '</span></td></tr>'
+                + '</table>'
+                + '<div class="btnbar"><button class="gray" onclick="closeModal()">关闭</button></div>';
+            openModal(d.name + ' - 教练详情', html);
+        } catch (e) {
+            openModal('提示', '<div style="color:#c62828">解析失败</div>');
+        }
+    };
+    x.send();
+}
+
+// HTML 转义（防 XSS）
+function escapeHtml(s) {
+    if (s == null) s = '';
+    return String(s).replace(/[&<>"']/g, function(c) {
+        return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+    });
+}
+// \n 转 <br>
+function nl2br(s) {
+    return String(s).replace(/\n/g, '<br>');
+}
+</script>
+</body>
+</html>
