@@ -11,12 +11,15 @@ $pdo = db();
 
 // 附件扩展名白名单（⛔ 刻意不含 php/html/svg 等可执行/可脚本类型）
 const WEBCFG_ATTACH_EXT = ['pdf','doc','docx','xls','xlsx','ppt','pptx','txt','zip','rar','jpg','jpeg','png','gif','webp'];
-const WEBCFG_ATTACH_MAX = 2097152;   // 2MB（受 php.ini upload_max_filesize 约束，超限 PHP 侧也会报 UPLOAD_ERR_INI_SIZE）
+// 单个附件上限见 config.php 的 upload_attach_max()（取 2MB 与 php.ini 的较小值，别硬编码）
 
 // 保存一个附件：校验 → 随机重命名 → 存 upload/files/，返回 web_file 行字段
 function webcfg_save_attach(array $f): array {
     if (!isset($f['error']) || $f['error'] !== UPLOAD_ERR_OK) throw new RuntimeException('上传失败');
-    if ($f['size'] <= 0 || $f['size'] > WEBCFG_ATTACH_MAX) throw new RuntimeException('附件大小超限（单个 ≤2MB）');
+    $max = upload_attach_max();
+    if ($f['size'] <= 0 || $f['size'] > $max) {
+        throw new RuntimeException('附件大小超限（单个 ≤' . round($max / 1048576, 1) . 'MB）');
+    }
     $orig = trim((string)$f['name']);
     if ($orig === '' || strlen($orig) > 200) $orig = 'attachment';
     $ext = strtolower(pathinfo($orig, PATHINFO_EXTENSION));
@@ -49,6 +52,15 @@ if (v_get('act', '', false) === 'uploadimg') {
     }
 }
 
+// ---------- 正文预览（服务端 safe_html() 净化后回给前端渲染） ----------
+// ⚠️ 预览必须走**同一个** safe_html()：前端另写一套过滤会与前台漂移，出现
+//    「预览干净、上线却被绕过」或「预览与前台长得不一样」。这里返回的就是前台真实渲染的 HTML。
+if (v_get('act', '', false) === 'preview') {
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') json_out(['ok' => 0, 'msg' => '方法不允许'], 405);
+    csrf_check();
+    json_out(['ok' => 1, 'html' => safe_html((string)v_post('content', '', false))]);
+}
+
 // ---------- 删除单个附件 ----------
 if ($_SERVER['REQUEST_METHOD'] === 'GET' && v_get('act', '', false) === 'delfile') {
     csrf_check_get();   // 统一 GET CSRF 强校验
@@ -65,6 +77,55 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && v_get('act', '', false) === 'delfile
         }
     }
     header('Location: ' . site_url('admin/web_config.php?act=edit&id=' . $back . '&msg=delfileok'));
+    exit;
+}
+
+// ---------- 重命名附件 ----------
+// 只改展示名 name，磁盘文件名与 path 不动（path 是下载端点定位文件的依据）
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && v_post('act', '', false) === 'renamefile') {
+    csrf_check();
+    $fid  = v_post_int('fid');
+    $back = v_post_int('id');
+    $name = trim(v_post('name'));
+    if ($fid > 0 && $name !== '' && mb_strlen($name) <= 200) {
+        $pdo->prepare("UPDATE web_file SET name=? WHERE id=?")->execute([$name, $fid]);
+        log_operation('网站附件重命名', '附件ID=' . $fid . ' ' . $name);
+        header('Location: ' . site_url('admin/web_config.php?act=edit&id=' . $back . '&msg=renameok'));
+    } else {
+        header('Location: ' . site_url('admin/web_config.php?act=edit&id=' . $back . '&msg=renameerr'));
+    }
+    exit;
+}
+
+// ---------- 附件上移 / 下移 ----------
+// 做法：按 (sort, id) 取出该内容下全部附件 → 交换相邻两项 → **整体重排** sort=0,1,2…
+// ⚠️ 只交换两行的 sort 值是空操作：老数据的 sort 全是 0，交换后还是 0，顺序不会变。
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && v_get('act', '', false) === 'movefile') {
+    csrf_check_get();
+    $fid  = v_get_int('fid');
+    $back = v_get_int('id');
+    $dir  = v_get('dir', '', false) === 'up' ? 'up' : 'down';
+    if ($fid > 0) {
+        $st = $pdo->prepare("SELECT content_id FROM web_file WHERE id=?");
+        $st->execute([$fid]);
+        $cid = (int)$st->fetchColumn();
+        if ($cid > 0) {
+            $all = $pdo->prepare("SELECT id FROM web_file WHERE content_id=? ORDER BY sort ASC, id ASC");
+            $all->execute([$cid]);
+            $ids = array_map('intval', $all->fetchAll(PDO::FETCH_COLUMN));
+            $pos = array_search($fid, $ids, true);
+            if ($pos !== false) {
+                $swap = $dir === 'up' ? $pos - 1 : $pos + 1;
+                if ($swap >= 0 && $swap < count($ids)) {
+                    $t = $ids[$pos]; $ids[$pos] = $ids[$swap]; $ids[$swap] = $t;
+                    $up = $pdo->prepare("UPDATE web_file SET sort=? WHERE id=?");
+                    foreach ($ids as $i => $wid) $up->execute([$i, $wid]);
+                    log_operation('网站附件排序', '内容ID=' . $cid . ' 附件ID=' . $fid . ' ' . $dir);
+                }
+            }
+        }
+    }
+    header('Location: ' . site_url('admin/web_config.php?act=edit&id=' . $back . '&msg=moveok'));
     exit;
 }
 
@@ -86,6 +147,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && v_get('act', '', false) === 'del') {
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     header('Location: ' . site_url('admin/web_config.php'));
+    exit;
+}
+// ⚠️ 这段必须在 csrf_check() **之前**：POST 体超过 php.ini 的 post_max_size 时，PHP 会
+//    直接丢弃整个请求体（$_POST / $_FILES 全空）⇒ csrf_check() 必然失败 ⇒ 用户看到
+//    「CSRF校验失败」——与真实原因（附件总大小超限）毫无关系，根本无从排查。
+//    CONTENT_LENGTH 是请求头，即使请求体被丢弃也还在，故可用它提前拦下。
+$postMax = ini_bytes(ini_get('post_max_size'));
+if ($postMax > 0 && (int)($_SERVER['CONTENT_LENGTH'] ?? 0) > $postMax) {
+    header('Location: ' . site_url('admin/web_config.php?msg=toolarge'));
     exit;
 }
 csrf_check();

@@ -12,29 +12,64 @@
 </div>
 
 <!-- ============ 前台通用模态弹窗（课程/教练详情 AJAX） ============ -->
+<!-- ♿ role=dialog + aria-modal + aria-labelledby：读屏软件会读成「对话框，标题为…」；
+     tabindex="-1" 让 JS 能把焦点移进来（焦点陷阱的落点）。 -->
 <div id="modal-mask" style="display:none;position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.5);z-index:1000;" onclick="closeModal()"></div>
-<div id="modal-box" style="display:none;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:#fff;padding:16px;border:1px solid #ddd;max-width:480px;width:92%;max-height:80vh;overflow:auto;z-index:1001;box-shadow:0 4px 16px rgba(0,0,0,0.2);">
+<div id="modal-box" role="dialog" aria-modal="true" aria-labelledby="modal-title" tabindex="-1" style="display:none;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:#fff;padding:16px;border:1px solid #ddd;max-width:480px;width:92%;max-height:80vh;overflow:auto;z-index:1001;box-shadow:0 4px 16px rgba(0,0,0,0.2);outline:none;">
     <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #eee;padding-bottom:8px;margin-bottom:12px;">
         <h3 id="modal-title" style="margin:0;font-size:16px;"></h3>
-        <span style="cursor:pointer;color:#999;font-size:20px;" onclick="closeModal()">×</span>
+        <button type="button" aria-label="关闭" onclick="closeModal()" style="cursor:pointer;color:#999;font-size:20px;background:none;border:0;padding:0;line-height:1;font-family:inherit;">×</button>
     </div>
     <div id="modal-body"></div>
 </div>
 
 <script>
 // 通用模态弹窗函数（原生 JS，不依赖任何框架）
+// ♿ 无障碍四件套：① 打开时记住来源元素、焦点移入弹窗、关闭后焦点还回去（键盘用户不丢位置）；
+//    ② Esc 关闭；③ Tab 焦点圈在弹窗内（不会 Tab 到背后的页面）；④ 打开期间锁背景滚动。
+var __modalLastFocus = null;
+
+function __modalFocusable() {
+    var box = document.getElementById('modal-box');
+    return box.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])');
+}
+
 function openModal(title, html) {
+    var box = document.getElementById('modal-box');
+    // 只在「从关闭态打开」时记录来源焦点 —— 否则弹窗内二次调用（如先"加载中"再填内容）会把来源覆盖掉
+    if (box.style.display !== 'block') __modalLastFocus = document.activeElement;
     document.getElementById('modal-title').innerText = title;
     document.getElementById('modal-body').innerHTML = html;
     document.getElementById('modal-mask').style.display = 'block';
-    document.getElementById('modal-box').style.display = 'block';
+    box.style.display = 'block';
+    document.body.style.overflow = 'hidden';
+    box.focus();
 }
 function closeModal() {
+    var box = document.getElementById('modal-box');
+    if (box.style.display !== 'block') return;   // 已是关闭态就不重复处理（避免清掉来源焦点）
     document.getElementById('modal-mask').style.display = 'none';
-    document.getElementById('modal-box').style.display = 'none';
+    box.style.display = 'none';
     document.getElementById('modal-title').innerText = '';
     document.getElementById('modal-body').innerHTML = '';
+    document.body.style.overflow = '';
+    var f = __modalLastFocus;
+    __modalLastFocus = null;
+    if (f && typeof f.focus === 'function') { try { f.focus(); } catch (e) {} }
 }
+
+// Esc 关闭 + Tab 焦点圈闭（仅在弹窗打开时生效）
+document.addEventListener('keydown', function (e) {
+    var box = document.getElementById('modal-box');
+    if (box.style.display !== 'block') return;
+    if (e.key === 'Escape' || e.key === 'Esc') { e.preventDefault(); closeModal(); return; }
+    if (e.key !== 'Tab') return;
+    var f = __modalFocusable();
+    if (!f.length) { e.preventDefault(); box.focus(); return; }
+    var first = f[0], last = f[f.length - 1], act = document.activeElement;
+    if (e.shiftKey && (act === first || act === box)) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && act === last) { e.preventDefault(); first.focus(); }
+});
 
 // 课程详情 AJAX
 function showCourseDetail(id) {

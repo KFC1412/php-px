@@ -25,10 +25,15 @@ if ($act === 'add' || $act === 'edit') {
     // 已上传的附件（仅编辑态；公告类型展示）
     $files = [];
     if ($act === 'edit' && $id > 0) {
-        $st = $pdo->prepare("SELECT * FROM web_file WHERE content_id=? ORDER BY id ASC");
+        $st = $pdo->prepare("SELECT * FROM web_file WHERE content_id=? ORDER BY sort ASC, id ASC");
         $st->execute([$id]);
         $files = $st->fetchAll();
     }
+    // 上移/下移链接（GET + CSRF 令牌，与项目既有惯例一致）
+    $mvUrl = function (int $fid, string $dir) use ($id): string {
+        return site_url('admin/web_config_do.php?act=movefile&fid=' . $fid . '&dir=' . $dir
+            . '&id=' . $id . '&csrf_token=' . csrf_token());
+    };
     ?>
     <div class="card">
         <h2><?= $act === 'add' ? '新增内容' : '编辑内容' ?></h2>
@@ -68,11 +73,22 @@ if ($act === 'add' || $act === 'edit') {
             <div class="form-row">
                 <label>正文</label>
                 <div class="ctrl">
-                    <textarea name="content" id="content" maxlength="20000" rows="8"><?= xclean($w['content']) ?></textarea>
-                    <div style="color:#999;font-size:12px">
+                    <div id="tb" style="margin-bottom:4px">
+                        <button type="button" class="small" data-open="&lt;b&gt;" data-close="&lt;/b&gt;" title="加粗">B</button>
+                        <button type="button" class="small" data-open="&lt;i&gt;" data-close="&lt;/i&gt;" title="斜体">I</button>
+                        <button type="button" class="small" data-open="&lt;h3&gt;" data-close="&lt;/h3&gt;" title="小标题">标题</button>
+                        <button type="button" class="small" data-open="&lt;p&gt;" data-close="&lt;/p&gt;" title="段落">段落</button>
+                        <button type="button" class="small" data-open="&lt;blockquote&gt;" data-close="&lt;/blockquote&gt;" title="引用">引用</button>
+                        <button type="button" class="small" data-open="&lt;ul&gt;&#10;&lt;li&gt;" data-close="&lt;/li&gt;&#10;&lt;/ul&gt;" title="无序列表">列表</button>
+                        <button type="button" class="small" data-open="&lt;a href=&quot;https://&quot;&gt;" data-close="&lt;/a&gt;" title="链接">链接</button>
+                        <button type="button" class="small" data-open="&lt;table&gt;&#10;&lt;tr&gt;&lt;th&gt;表头&lt;/th&gt;&lt;/tr&gt;&#10;&lt;tr&gt;&lt;td&gt;" data-close="&lt;/td&gt;&lt;/tr&gt;&#10;&lt;/table&gt;" title="表格">表格</button>
+                    </div>
+                    <textarea name="content" id="content" maxlength="20000" rows="10"><?= xclean($w['content']) ?></textarea>
+                    <div style="color:#999;font-size:12px;margin-top:4px">
                         介绍/公告正文支持 HTML（&lt;p&gt; &lt;b&gt; &lt;img&gt; &lt;table&gt; 等；脚本类标签前台会自动剥除）；
                         轮播为弹窗正文（可留空）。
-                        <button type="button" class="small" id="btnInsertImg" style="margin-left:6px">上传并插入图片</button>
+                        <button type="button" class="small" id="btnInsertImg">上传并插入图片</button>
+                        <button type="button" class="small" id="btnPreview">预览前台效果</button>
                         <input type="file" id="imgPick" accept="image/*" style="display:none">
                     </div>
                 </div>
@@ -81,16 +97,26 @@ if ($act === 'add' || $act === 'edit') {
                 <label>附件</label>
                 <div class="ctrl">
                     <input type="file" name="attachs[]" id="attachs" multiple>
-                    <div style="color:#999;font-size:12px">pdf/doc/docx/xls/xlsx/ppt/pptx/txt/zip/rar/图片，单个 ≤2MB，可多选；下载链接随公告展示。</div>
+                    <div style="color:#999;font-size:12px">pdf/doc/docx/xls/xlsx/ppt/pptx/txt/zip/rar/图片，单个 ≤<?= round(upload_attach_max() / 1048576, 1) ?>MB，可多选；下载链接随公告展示。<br>
+                    ⚠️ 一次提交的<b>附件总量</b>还受服务器 <?= xclean(ini_get('post_max_size')) ?> 限制，超了会整包被拒。</div>
                     <?php if ($files): ?>
                     <div id="fileList" style="margin-top:6px;border:1px solid #eee;border-radius:4px;padding:6px 10px">
-                        <div style="font-weight:bold;font-size:13px;margin-bottom:4px">已上传 <?= count($files) ?> 个附件</div>
-                        <?php foreach ($files as $fr): ?>
-                            <div style="font-size:13px;line-height:1.9">
-                                <a href="<?= site_url('web_file.php?id=' . (int)$fr['id']) ?>" target="_blank"><?= xclean($fr['name']) ?></a>
+                        <div style="font-weight:bold;font-size:13px;margin-bottom:6px">已上传 <?= count($files) ?> 个附件（此顺序即前台展示顺序）</div>
+                        <?php foreach ($files as $fi => $fr): $fid = (int)$fr['id']; ?>
+                            <div style="font-size:13px;padding:4px 0;border-bottom:1px dashed #f0f0f0">
+                                <span style="color:#999;display:inline-block;width:1.8em"><?= $fi + 1 ?>.</span>
+                                <a href="<?= site_url('web_file.php?id=' . $fid) ?>" target="_blank"><?= xclean($fr['name']) ?></a>
                                 <span style="color:#999">（<?= max(1, (int)ceil($fr['size'] / 1024)) ?>KB）</span>
-                                <a href="<?= site_url('admin/web_config_do.php?act=delfile&fid=' . (int)$fr['id'] . '&id=' . $id . '&csrf_token=' . csrf_token()) ?>"
-                                   onclick="return confirm('删除该附件？')" class="btn small red" style="margin-left:8px">删除</a>
+                                <?php // ⚠️ 这里**不能**再放 form 标签：外层已经是主表单，HTML 禁止表单嵌套（浏览器会丢弃内层），
+                                      //    所以重命名走 JS 动态建独立表单提交，上移/下移走 GET + CSRF 令牌。 ?>
+                                <a href="<?= $mvUrl($fid, 'up') ?>" class="btn small gray" title="上移" style="margin-left:6px">↑</a>
+                                <a href="<?= $mvUrl($fid, 'down') ?>" class="btn small gray" title="下移">↓</a>
+                                <a href="<?= site_url('admin/web_config_do.php?act=delfile&fid=' . $fid . '&id=' . $id . '&csrf_token=' . csrf_token()) ?>"
+                                   onclick="return confirm('删除该附件？')" class="btn small red">删除</a>
+                                <span style="white-space:nowrap;margin-left:6px">
+                                    <input type="text" id="rn_<?= $fid ?>" value="<?= xclean($fr['name']) ?>" maxlength="200" style="width:230px">
+                                    <button type="button" class="small" onclick="submitRename(<?= $fid ?>)">重命名</button>
+                                </span>
                             </div>
                         <?php endforeach; ?>
                     </div>
@@ -111,7 +137,8 @@ if ($act === 'add' || $act === 'edit') {
                     <option value="all"     <?= $w['visible']==='all'?'selected':'' ?>>全部访客可见</option>
                     <option value="student" <?= $w['visible']==='student'?'selected':'' ?>>仅学员可见</option>
                 </select>
-                <div style="color:#999;font-size:12px">选「仅学员」时，公告附件下载也要求学员登录。</div></div>
+                <div style="color:#999;font-size:12px">⚠️ 目前「仅学员」的内容在<b>官网首页与公告列表都不会显示</b>（学员端也还没有专属展示位），
+                它只影响附件下载要不要登录。想公开可见请选「全部访客」。</div></div>
             </div>
             <div class="form-row">
                 <label>到期时间</label>
@@ -132,10 +159,42 @@ if ($act === 'add' || $act === 'edit') {
             </div>
         </form>
     </div>
+
+    <!-- 正文预览浮层：内容来自服务端 safe_html()，即前台真实渲染结果（不另写一套前端过滤，避免两边漂移） -->
+    <div id="pvMask" style="display:none;position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,.5);z-index:2000" onclick="pvClose()"></div>
+    <div id="pvBox" role="dialog" aria-modal="true" aria-labelledby="pvTitle" tabindex="-1" style="display:none;position:fixed;top:5%;left:50%;transform:translateX(-50%);width:92%;max-width:720px;max-height:86vh;overflow:auto;background:#fff;border-radius:8px;padding:16px;z-index:2001;box-shadow:0 8px 24px rgba(0,0,0,.25);outline:none">
+        <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #eee;padding-bottom:8px;margin-bottom:12px">
+            <h3 id="pvTitle" style="margin:0;font-size:16px">正文预览（前台实际效果）</h3>
+            <button type="button" aria-label="关闭" onclick="pvClose()" style="cursor:pointer;color:#999;font-size:20px;background:none;border:0;padding:0;line-height:1">×</button>
+        </div>
+        <div id="pvBody" style="line-height:1.8"></div>
+    </div>
     <script>
     var HAS_IMG = <?= $w['image'] !== '' ? 'true' : 'false' ?>;
     var UPLOAD_URL = <?= json_encode(site_url('admin/web_config_do.php?act=uploadimg')) ?>;
     var CSRF_TOKEN = document.querySelector('form input[name=csrf_token]').value;
+    var WC_DO_URL = <?= json_encode(site_url('admin/web_config_do.php')) ?>;
+    var WC_ID    = <?= (int)$id ?>;
+
+    // 附件重命名：动态建一个独立表单提交。
+    // ⚠️ 不要在页面上直接写 form 标签：附件区整个位于主表单内部，HTML 禁止表单嵌套，
+    //    浏览器会丢弃内层 ⇒ 提交行为不可预期。
+    //    另外，注释里也不要写标签字面量 —— JS 注释会原样发到浏览器，会污染静态检查。
+    function submitRename(fid) {
+        var inp = document.getElementById('rn_' + fid);
+        var nm = (inp && inp.value ? inp.value : '').trim();
+        if (nm === '') { alert('名称不能为空'); return; }
+        var f = document.createElement('form');
+        f.method = 'post'; f.action = WC_DO_URL; f.style.display = 'none';
+        var kv = [['act', 'renamefile'], ['fid', fid], ['id', WC_ID], ['name', nm], ['csrf_token', CSRF_TOKEN]];
+        for (var i = 0; i < kv.length; i++) {
+            var el = document.createElement('input');
+            el.type = 'hidden'; el.name = kv[i][0]; el.value = kv[i][1];
+            f.appendChild(el);
+        }
+        document.body.appendChild(f);
+        f.submit();
+    }
 
     function syncType() {
         var t = document.getElementById('type').value;
@@ -190,6 +249,58 @@ if ($act === 'add' || $act === 'edit') {
                 }
             })
             .catch(function () { btn.disabled = false; btn.textContent = old; alert('图片上传失败，请重试'); });
+    });
+
+    // ---------- 正文工具栏：把选区包进指定标签 ----------
+    // 按钮的 data-open/data-close 里写的是转义实体（&lt;b&gt;），dataset 读出来会自动还原成 <b>
+    var cEl = document.getElementById('content');
+    function wrapSel(open, close) {
+        var s = cEl.selectionStart, e = cEl.selectionEnd;
+        var sel = cEl.value.slice(s, e) || '文本';
+        cEl.value = cEl.value.slice(0, s) + open + sel + close + cEl.value.slice(e);
+        cEl.selectionStart = s + open.length;
+        cEl.selectionEnd   = s + open.length + sel.length;
+        cEl.focus();
+    }
+    document.getElementById('tb').addEventListener('click', function (ev) {
+        var b = ev.target.closest ? ev.target.closest('button[data-open]') : null;
+        if (!b) return;
+        wrapSel(b.dataset.open, b.dataset.close);
+    });
+
+    // ---------- 预览：调后端 safe_html，拿到的就是前台真实渲染的 HTML ----------
+    var PREVIEW_URL = <?= json_encode(site_url('admin/web_config_do.php?act=preview')) ?>;
+    function pvClose() {
+        document.getElementById('pvMask').style.display = 'none';
+        document.getElementById('pvBox').style.display = 'none';
+        document.getElementById('pvBody').innerHTML = '';
+    }
+    document.getElementById('btnPreview').addEventListener('click', function () {
+        var raw = cEl.value.trim();
+        if (raw === '') { alert('正文为空，没有可预览的内容'); return; }
+        var btn = this; btn.disabled = true; var old = btn.textContent; btn.textContent = '生成中…';
+        var fd = new FormData();
+        fd.append('content', cEl.value);
+        fd.append('csrf_token', CSRF_TOKEN);
+        fetch(PREVIEW_URL, { method: 'POST', body: fd, credentials: 'same-origin' })
+            .then(function (r) { return r.json(); })
+            .then(function (j) {
+                btn.disabled = false; btn.textContent = old;
+                if (!j.ok) { alert(j.msg || '预览失败'); return; }
+                // j.html 已在服务端经 safe_html 净化，可安全渲染
+                document.getElementById('pvBody').innerHTML = j.html;
+                document.getElementById('pvMask').style.display = 'block';
+                var box = document.getElementById('pvBox');
+                box.style.display = 'block';
+                box.focus();
+            })
+            .catch(function () { btn.disabled = false; btn.textContent = old; alert('预览失败，请重试'); });
+    });
+    // ♿ 与前台弹窗一致：Esc 关闭
+    document.addEventListener('keydown', function (e) {
+        if ((e.key === 'Escape' || e.key === 'Esc') && document.getElementById('pvBox').style.display === 'block') {
+            e.preventDefault(); pvClose();
+        }
     });
     </script>
     <?php require __DIR__ . '/footer.php'; exit;

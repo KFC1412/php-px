@@ -16,7 +16,7 @@ if ($id > 0) {
         echo msg_raw('公告不存在或已下线', 'err');
     } else {
         // 附件（下载经 web_file.php 鉴权；本页只列 visible='all' 能看的公告，链接可直接给）
-        $stf = $pdo->prepare("SELECT id,name,size FROM web_file WHERE content_id=? ORDER BY id ASC");
+        $stf = $pdo->prepare("SELECT id,name,size FROM web_file WHERE content_id=? ORDER BY sort ASC, id ASC");
         $stf->execute([$id]);
         $files = $stf->fetchAll();
         ?>
@@ -65,7 +65,7 @@ require __DIR__ . '/header.php';
             $fileMap = [];
             if ($ids) {
                 $ph = implode(',', array_fill(0, count($ids), '?'));
-                $stf = $pdo->prepare("SELECT id,content_id,name FROM web_file WHERE content_id IN ($ph) ORDER BY id ASC");
+                $stf = $pdo->prepare("SELECT id,content_id,name FROM web_file WHERE content_id IN ($ph) ORDER BY sort ASC, id ASC");
                 $stf->execute($ids);
                 foreach ($stf->fetchAll() as $fr) {
                     $fileMap[(int)$fr['content_id']][] = ['id' => (int)$fr['id'], 'name' => (string)$fr['name']];

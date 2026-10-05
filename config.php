@@ -128,7 +128,7 @@ function db() {
             'court' => [], 'course' => [],
             'schedule' => ['student_ids', 'coach_ids', 'template_id', 'sign_mode', 'direct_sign'], 'lesson_log' => [], 'finance' => [],
             'leave_apply' => ['audit_status', 'audit_by', 'audit_time'], 'notice_user' => [], 'operation_log' => [],
-            'web_content' => ['image', 'link_url'], 'web_file' => [],
+            'web_content' => ['image', 'link_url'], 'web_file' => ['sort'],
             'trial_book' => [], 'web_setting' => [], 'message' => [],
             'coach_settle' => [], 'schedule_template' => [], 'attendance' => [], 'att_code_try' => [],
         ];
@@ -370,6 +370,7 @@ function schema_core_ddl(): array {
             name       TEXT    NOT NULL DEFAULT '',    -- 原始文件名（下载时还原）
             path       TEXT    NOT NULL DEFAULT '',    -- 存储相对路径 upload/files/xxx.ext（直链被 upload/.htaccess 拒绝，只走 web_file.php）
             size       INTEGER NOT NULL DEFAULT 0,     -- 字节数
+            sort       INTEGER NOT NULL DEFAULT 0,     -- 展示排序（越小越靠前；相同时按 id）
             created_at TEXT    NOT NULL
         )",
         "CREATE TABLE IF NOT EXISTS message (
@@ -594,6 +595,11 @@ function ensure_schema(PDO $pdo): void {
         'link_url' => "TEXT NOT NULL DEFAULT ''",
     ]);
 
+    // 官网内容附件：展示排序（越小越靠前）。老库 web_file 只能按 id 排，补一列以便后台手工调整顺序。
+    $addCol('web_file', [
+        'sort' => "INTEGER NOT NULL DEFAULT 0",
+    ]);
+
     // ---------- 3) 完整 DDL 自愈（不依赖 db/init.sql 是否为最新版本） ----------
     // schema_core_ddl() 是 schema 的 PHP 版真源：表 + 索引 + 触发器一次补齐。
     foreach (schema_core_ddl() as $stmt) {
@@ -678,27 +684,166 @@ function xclean($v) {
     return htmlspecialchars(trim((string)$v), ENT_QUOTES, 'UTF-8');
 }
 
+// 解析 php.ini 的容量写法（"8M" / "512K" / "1048576"）→ 字节数
+function ini_bytes($v) {
+    $v = trim((string)$v);
+    if ($v === '') return 0;
+    $unit = strtolower(substr($v, -1));
+    $num  = (int)$v;
+    if ($unit === 'g') return $num * 1024 * 1024 * 1024;
+    if ($unit === 'm') return $num * 1024 * 1024;
+    if ($unit === 'k') return $num * 1024;
+    return $num;
+}
+
+// 附件单文件上限：取「2MB」与 php.ini upload_max_filesize 的**较小值**。
+// ⚠️ 不要硬编码 2MB：若 ini 被调小（如 1M），硬编码值就形同虚设 —— PHP 会先抛
+//    UPLOAD_ERR_INI_SIZE，用户拿到的是笼统的"上传失败"，而不是我们这句能看懂的提示。
+function upload_attach_max() {
+    $ini = ini_bytes(ini_get('upload_max_filesize'));
+    $cap = 2 * 1024 * 1024;
+    return ($ini > 0 && $ini < $cap) ? $ini : $cap;
+}
+
 // 富文本 HTML 净化：管理员在「内容配置」录入的 HTML（介绍/公告正文/轮播弹窗正文），
 // 前台渲染时**必须**统一走本出口，绝不能直接 echo 库里的原文。
-// 录入人是管理员（可信角色），但渲染页面是未登录访客看的 —— 仍按纵深防御剥掉
-// 浏览器会执行的东西：script/style/iframe 等危险标签（含其内容）、on* 事件属性、
-// javascript:/vbscript:/data:text/html 协议（含 &#106;avascript 实体变体，先解码再判）。
-// 其余标签（p/b/i/img/a/ul/table/video…）原样保留，不破坏管理员想要的排版。
+// ------------------------------------------------------------------
+// ⚠️ 老实现是「黑名单」（逐条剥 script/on*/javascript:），实测被绕过：
+//    `<img/src=x/onerror=alert(1)>` 与 `<svg/onload=alert(1)>` —— 只把**空白**当属性
+//    分隔符，而浏览器把 `/` 也当分隔符 ⇒ 事件属性原样留在页面上，**真的会执行**。
+//    黑名单永远追不上 HTML 解析器，故改为**白名单**：只放行已知安全的标签与属性，
+//    其余（含一切未知标签、一切 on* 属性）一律丢弃。
+// 注意：不做「剥标签留文本」以外的文本改写，管理员要的排版标签（p/b/img/a/table…）原样保留。
 function safe_html($html) {
     $h = (string)$html;
-    // 1) 带内容的危险标签整块剥除（<script>alert(1)</script> 只剥标签会留正文）
-    $h = preg_replace('#<\s*(script|style|iframe|object|embed|form|link|meta|base)\b[^>]*>.*?<\s*/\s*\1\s*>#is', '', $h);
-    // 2) 残留的自闭合 / 未闭合危险标签
-    $h = preg_replace('#<\s*/?\s*(script|style|iframe|object|embed|form|link|meta|base)\b[^>]*>#is', '', $h);
-    // 3) on* 事件属性（onclick/onerror/onload/…；引号/无引号/单引号三种写法都剥）
-    $h = preg_replace('#\son[a-z]+\s*=\s*("[^"]*"|\'[^\']*\'|[^\s>]+)#is', '', $h);
-    // 4) href/src 的值先 HTML 解码再判协议（防 &#106;avascript: 变体），命中剥掉整个属性
-    $h = preg_replace_callback('#(href|src)\s*=\s*("[^"]*"|\'[^\']*\'|[^\s>]+)#is', function ($m) {
-        $val = html_entity_decode(trim($m[2], "\"'"), ENT_QUOTES, 'UTF-8');
-        if (preg_match('#^\s*(javascript|vbscript)\s*:|^\s*data\s*:\s*text\s*/\s*html#i', $val)) return '';
-        return $m[0];
-    }, $h);
-    return $h;
+    // 危险标签：带内容时整块剥除（只剥标签会留下正文执行不了，但显示很乱）
+    $bilk = 'script|style|iframe|object|embed|form|link|meta|base|svg|math|template|noscript'
+          . '|marquee|applet|frame|frameset|portal|plaintext|xmp';
+    // 1) 成对出现的整块剥除
+    $h = preg_replace('#<\s*(?:' . $bilk . ')\b[^>]*>.*?<\s*/\s*(?:' . $bilk . ')\s*>#is', '', $h);
+    // 2) 残留的自闭合 / 未闭合危险标签（含 `<svg/onload=…>` 这种根本没有闭合的写法）
+    $h = preg_replace('#<\s*/?\s*(?:' . $bilk . ')\b[^>]*>#is', '', $h);
+    // 3) HTML 注释（含条件注释；注释里的标签同样不该进页面）
+    $h = preg_replace('#<!--.*?-->#s', '', $h);
+    // 4) 逐标签白名单化：属性段允许引号内含 `>`，故用交替分支而不是简单的 [^>]*
+    // ⚠️ `<` 后**必须紧跟** `/` 或字母才算标签（HTML 规范如此）：写成 `<\s*` 会把
+    //    正文里的 `a < b > c` 误判成 `<b>` 标签，把用户想显示的尖括号吃掉（实测踩过）。
+    return preg_replace_callback(
+        '#<(/?)([a-zA-Z][a-zA-Z0-9]*)((?:"[^"]*"|\'[^\']*\'|[^>"\'])*)>#s',
+        function ($m) { return safe_html_tag($m[1] === '/', strtolower($m[2]), $m[3]); },
+        $h
+    );
+}
+
+// 单个标签的白名单化：标签名不在白名单 → 整块丢弃；属性只留白名单内的
+function safe_html_tag($close, $name, $raw) {
+    static $allow = [
+        'p'=>1,'br'=>1,'hr'=>1,'b'=>1,'strong'=>1,'i'=>1,'em'=>1,'u'=>1,'s'=>1,'del'=>1,'ins'=>1,
+        'h1'=>1,'h2'=>1,'h3'=>1,'h4'=>1,'h5'=>1,'h6'=>1,
+        'ul'=>1,'ol'=>1,'li'=>1,'dl'=>1,'dt'=>1,'dd'=>1,
+        'blockquote'=>1,'pre'=>1,'code'=>1,'a'=>1,'img'=>1,
+        'table'=>1,'thead'=>1,'tbody'=>1,'tfoot'=>1,'tr'=>1,'th'=>1,'td'=>1,'caption'=>1,
+        'div'=>1,'span'=>1,'sup'=>1,'sub'=>1,'figure'=>1,'figcaption'=>1,'small'=>1,'mark'=>1,'abbr'=>1,
+        'video'=>1,'audio'=>1,'source'=>1,
+    ];
+    if (!isset($allow[$name])) return '';
+    if ($close) return '</' . $name . '>';
+    static $per = [
+        'a'      => ['href'=>1,'target'=>1,'rel'=>1],
+        'img'    => ['src'=>1,'alt'=>1,'width'=>1,'height'=>1,'loading'=>1],
+        'table'  => ['border'=>1,'cellpadding'=>1,'cellspacing'=>1,'width'=>1],
+        'th'     => ['colspan'=>1,'rowspan'=>1,'align'=>1,'valign'=>1,'width'=>1,'height'=>1],
+        'td'     => ['colspan'=>1,'rowspan'=>1,'align'=>1,'valign'=>1,'width'=>1,'height'=>1],
+        'ol'     => ['start'=>1,'type'=>1],
+        'li'     => ['value'=>1],
+        'video'  => ['src'=>1,'poster'=>1,'width'=>1,'height'=>1,'controls'=>1,'autoplay'=>1,
+                     'loop'=>1,'muted'=>1,'playsinline'=>1,'preload'=>1],
+        'audio'  => ['src'=>1,'controls'=>1,'autoplay'=>1,'loop'=>1,'muted'=>1,'preload'=>1],
+        'source' => ['src'=>1,'type'=>1],
+    ];
+    static $global = ['class'=>1,'id'=>1,'title'=>1,'dir'=>1,'lang'=>1,'style'=>1];
+    $out = '<' . $name;
+    if (preg_match_all('#([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*("[^"]*"|\'[^\']*\'|[^\s>"\']+))?#',
+                       $raw, $mm, PREG_SET_ORDER)) {
+        foreach ($mm as $a) {
+            $an = strtolower($a[1]);
+            if (substr($an, 0, 2) === 'on') continue;                 // 事件属性：永不放行
+            if (!isset($global[$an]) && !(isset($per[$name]) && isset($per[$name][$an]))) continue;
+            $hasVal = isset($a[2]) && $a[2] !== '';
+            if (!$hasVal) { $out .= ' ' . $an; continue; }            // 布尔属性（controls 等）
+            $v = trim($a[2], "\"'");
+            if ($an === 'style') {
+                $s = safe_style($v);
+                if ($s !== '') $out .= ' style="' . htmlspecialchars($s, ENT_QUOTES, 'UTF-8') . '"';
+            } elseif ($an === 'href' || $an === 'src' || $an === 'poster') {
+                if (safe_url($v, $an !== 'href')) {
+                    $out .= ' ' . $an . '="' . htmlspecialchars($v, ENT_QUOTES, 'UTF-8') . '"';
+                }
+            } elseif ($an === 'target') {
+                if ($v !== '_blank' && $v !== '_self') continue;
+                $out .= ' target="' . $v . '"';
+                if ($v === '_blank') $out .= ' rel="noopener noreferrer"';   // 防 tabnabbing
+            } elseif ($an === 'class' || $an === 'id') {
+                $c = preg_replace('#[^A-Za-z0-9_\- ]#', '', $v);
+                if ($c !== '') $out .= ' ' . $an . '="' . htmlspecialchars($c, ENT_QUOTES, 'UTF-8') . '"';
+            } else {
+                $out .= ' ' . $an . '="' . htmlspecialchars($v, ENT_QUOTES, 'UTF-8') . '"';
+            }
+        }
+    }
+    return $out . '>';
+}
+
+// URL 白名单：相对路径放行；有 scheme 的只放行 http/https/mailto/tel；
+// 图片 src 额外放行 data:image/*（**排除 svg** —— svg 能内嵌脚本）。
+// 判断前先解实体 + 抹掉控制字符/空白，防 `java&#115;cript:` 与 `java\nscript:` 变体。
+function safe_url($v, $isSrc = false) {
+    $v = trim((string)$v);
+    if ($v === '') return false;
+    $probe = preg_replace('#[\x00-\x20]+#', '', strtolower(html_entity_decode($v, ENT_QUOTES, 'UTF-8')));
+    if (preg_match('#^(javascript|vbscript)\s*:#', $probe)) return false;
+    if (strpos($probe, 'data:') === 0) {
+        return $isSrc && (bool)preg_match('#^data:image/(png|jpe?g|gif|webp|bmp);base64,#', $probe);
+    }
+    if (preg_match('#^[a-z][a-z0-9+.\-]*:#', $probe)) {
+        return (bool)preg_match('#^(https?|mailto|tel):#', $probe);
+    }
+    return true;   // 相对路径 / 锚点 / 绝对路径
+}
+
+// style 属性白名单：逐条 `prop:value` 过滤，只留安全属性；
+// 值里出现 url(/expression/javascript:/@import/-moz-binding 一律丢；
+// `position` **不在**白名单 ⇒ 挡掉 `position:fixed` 全屏遮罩钓鱼。
+function safe_style($v) {
+    static $prop = [
+        'color'=>1,'background'=>1,'background-color'=>1,'background-image'=>1,
+        'text-align'=>1,'font-weight'=>1,'font-style'=>1,'font-size'=>1,'font-family'=>1,
+        'line-height'=>1,'letter-spacing'=>1,'text-decoration'=>1,'text-indent'=>1,
+        'margin'=>1,'margin-top'=>1,'margin-bottom'=>1,'margin-left'=>1,'margin-right'=>1,
+        'padding'=>1,'padding-top'=>1,'padding-bottom'=>1,'padding-left'=>1,'padding-right'=>1,
+        'border'=>1,'border-color'=>1,'border-width'=>1,'border-style'=>1,'border-radius'=>1,
+        'border-collapse'=>1,'width'=>1,'height'=>1,'max-width'=>1,'max-height'=>1,
+        'min-width'=>1,'min-height'=>1,'list-style'=>1,'list-style-type'=>1,'vertical-align'=>1,
+        'display'=>1,'float'=>1,'opacity'=>1,'white-space'=>1,'word-break'=>1,'overflow'=>1,
+    ];
+    // ⚠️ 刻意**不含 `none`**：正文里没有「合理需要隐藏内容」的场景，
+    //    而 `display:none` 可用来把正文/陷阱藏起来（内容操纵）。
+    static $display = ['block'=>1,'inline'=>1,'inline-block'=>1,'table'=>1,
+                       'table-cell'=>1,'table-row'=>1,'flex'=>1];
+    $keep = [];
+    foreach (explode(';', (string)$v) as $one) {
+        $one = trim($one);
+        if ($one === '' || strpos($one, ':') === false) continue;
+        [$p, $val] = explode(':', $one, 2);
+        $p = strtolower(trim($p));
+        $val = trim($val);
+        if ($val === '' || !isset($prop[$p])) continue;
+        $low = strtolower($val);
+        if (preg_match('#url\s*\(|expression|javascript|@import|behavior|-moz-binding#', $low)) continue;
+        if ($p === 'display' && !isset($display[$low])) continue;
+        $keep[] = $p . ':' . $val;
+    }
+    return implode(';', $keep);
 }
 
 // JSON输出（统一响应格式）

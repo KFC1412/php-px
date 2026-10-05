@@ -228,14 +228,18 @@ function msg_sites(): array {
         ],
         'admin.web_config' => [
             'default' => 'ok',
-            'err'     => ['err', 'imgerr', 'fileerr'],
+            'err'     => ['err', 'imgerr', 'fileerr', 'toolarge', 'renameerr'],
             'map'     => [
                 'ok'        => '保存成功',
                 'err'       => '保存失败',
                 'delok'     => '已删除',
                 'imgerr'    => '轮播图片保存失败（格式不支持或原图过大），内容未保存',
-                'fileerr'   => '附件保存失败（类型不支持或单个超过 2MB），本次内容未保存',
+                'fileerr'   => '附件保存失败（类型不支持或超过大小限制），本次内容未保存',
                 'delfileok' => '附件已删除',
+                'toolarge'  => '提交内容过大，附件未上传成功（超过服务器限制）。请减少附件数量或单个大小后重试',
+                'renameok'  => '附件已重命名',
+                'renameerr' => '重命名失败：名称不能为空且不超过 200 字',
+                'moveok'    => '顺序已调整',
             ],
         ],
 

@@ -4,8 +4,17 @@ require_once __DIR__ . '/config.php';
 $pageTitle = '首页 - ' . (site_config('site_name') ?: '阳光羽毛球培训中心');
 $pdo = db();
 
+// 统一时间基准：轮播 / 介绍 / 公告判断「是否过期」必须同一口径
+$today = date('Y-m-d H:i:s');
+
 // 取启用轮播，按sort升序（含图片与弹窗详情链接）
-$banners = $pdo->query("SELECT id,title,content,image,link_url FROM web_content WHERE type='banner' AND status=1 ORDER BY sort ASC, id ASC")->fetchAll();
+// ⚠️ 必须同时判「未过期」与「全部访客可见」：只按 status 取会让后台给轮播设的到期时间
+//    形同虚设，也会把 visible='student' 的轮播推给未登录访客（与公告口径不一致）。
+$stmtB = $pdo->prepare("SELECT id,title,content,image,link_url FROM web_content
+                        WHERE type='banner' AND status=1 AND visible='all' AND (expire_at='' OR expire_at >= ?)
+                        ORDER BY sort ASC, id ASC");
+$stmtB->execute([$today]);
+$banners = $stmtB->fetchAll();
 // 轮播弹窗数据：img 绝对地址；html 经 safe_html 净化；link 只出现在弹窗内（点击轮播本身不跳转）
 $bannerData = [];
 foreach ($banners as $b) {
@@ -17,11 +26,14 @@ foreach ($banners as $b) {
     ];
 }
 
-// 取机构简介（支持 HTML，前台经 safe_html() 净化）
-$intro = $pdo->query("SELECT content FROM web_content WHERE type='intro' AND status=1 ORDER BY sort ASC LIMIT 1")->fetchColumn() ?: '机构简介待补充';
+// 取机构简介（支持 HTML，前台经 safe_html() 净化）—— 同样要判过期与可见范围
+$stmtI = $pdo->prepare("SELECT content FROM web_content
+                        WHERE type='intro' AND status=1 AND visible='all' AND (expire_at='' OR expire_at >= ?)
+                        ORDER BY sort ASC LIMIT 1");
+$stmtI->execute([$today]);
+$intro = $stmtI->fetchColumn() ?: '机构简介待补充';
 
 // 取置顶公告（全部访客可见，未过期）
-$today = date('Y-m-d H:i:s');
 $notice = $pdo->prepare("SELECT id,title,content,created_at FROM web_content WHERE type='notice' AND status=1 AND visible='all' AND (expire_at='' OR expire_at >= ?) ORDER BY is_top DESC, sort ASC, id DESC LIMIT 5");
 $notice->execute([$today]);
 $notices = $notice->fetchAll();
@@ -30,7 +42,7 @@ $noticeFiles = [];
 if ($notices) {
     $ids = array_map($fn = function ($n) { return (int)$n['id']; }, $notices);
     $ph = implode(',', array_fill(0, count($ids), '?'));
-    $stf = $pdo->prepare("SELECT id,content_id,name FROM web_file WHERE content_id IN ($ph) ORDER BY id ASC");
+    $stf = $pdo->prepare("SELECT id,content_id,name FROM web_file WHERE content_id IN ($ph) ORDER BY sort ASC, id ASC");
     $stf->execute($ids);
     foreach ($stf->fetchAll() as $fr) {
         $noticeFiles[(int)$fr['content_id']][] = ['id' => (int)$fr['id'], 'name' => (string)$fr['name']];
@@ -48,12 +60,26 @@ $courts = $pdo->query("SELECT id,name,type FROM court WHERE status=1 ORDER BY id
 
 require __DIR__ . '/header.php';
 ?>
-<?php if ($banners): ?>
-<!-- 轮播图：原生JS实现，无框架；点击轮播【只弹窗不跳转】（弹窗内才给「查看详情」） -->
-<div class="card" style="padding:0;overflow:hidden;background:#000;">
-    <div id="banner" style="position:relative;height:220px;">
+<?php if ($banners): $bnCount = count($banners); ?>
+<!-- 轮播图：原生JS实现，无框架；点击轮播【只弹窗不跳转】（弹窗内才给「查看详情」）
+     ♿ 无障碍：自动轮播必须能被暂停（WCAG 2.2.2）→ 右下角暂停键；
+        另有指示点 / 左右箭头 / 方向键；鼠标悬停或键盘聚焦时自动暂停。 -->
+<style>
+#banner{position:relative;height:220px}
+#banner .slide{position:absolute;top:0;left:0;width:100%;height:100%;background:#1565c0;color:#fff;text-align:center;align-items:center;justify-content:center;font-size:22px;font-weight:bold;padding:0 16px}
+#bnPrev,#bnNext{position:absolute;top:50%;transform:translateY(-50%);background:rgba(0,0,0,.35);color:#fff;border:0;width:30px;height:48px;font-size:22px;line-height:1;cursor:pointer;z-index:3}
+#bnPrev{left:0}#bnNext{right:0}
+#bnDots{position:absolute;left:0;right:0;bottom:8px;text-align:center;z-index:3}
+#bnDots .bn-dot{width:9px;height:9px;border-radius:50%;border:0;padding:0;margin:0 3px;background:rgba(255,255,255,.45);cursor:pointer}
+#bnDots .bn-dot.on{background:#fff}
+#bnPause{position:absolute;right:8px;bottom:8px;z-index:3;background:rgba(0,0,0,.35);color:#fff;border:0;width:26px;height:26px;font-size:11px;line-height:1;cursor:pointer;border-radius:4px}
+</style>
+<div class="card" style="padding:0;overflow:hidden;background:#000;position:relative;">
+    <div id="banner" role="region" aria-label="首页轮播图">
         <?php foreach ($banners as $i => $b): $bimg = trim((string)$b['image']); ?>
-            <div class="slide" style="position:absolute;top:0;left:0;width:100%;height:100%;background:#1565c0;color:#fff;text-align:center;display:<?= $i === 0 ? 'flex' : 'none' ?>;align-items:center;justify-content:center;font-size:22px;font-weight:bold;padding:0 16px;">
+            <div class="slide" style="display:<?= $i === 0 ? 'flex' : 'none' ?>;"
+                 aria-hidden="<?= $i === 0 ? 'false' : 'true' ?>"
+                 aria-label="第 <?= $i + 1 ?> 张，共 <?= $bnCount ?> 张">
                 <?php if ($bimg !== ''): ?>
                     <img src="<?= img_url($bimg) ?>" alt="<?= xclean($b['title']) ?>"
                          style="width:100%;height:100%;object-fit:cover;cursor:pointer"
@@ -64,18 +90,64 @@ require __DIR__ . '/header.php';
             </div>
         <?php endforeach; ?>
     </div>
+    <?php if ($bnCount > 1): ?>
+    <button type="button" id="bnPrev" aria-label="上一张" onclick="bnStep(-1)">‹</button>
+    <button type="button" id="bnNext" aria-label="下一张" onclick="bnStep(1)">›</button>
+    <div id="bnDots">
+        <?php for ($i = 0; $i < $bnCount; $i++): ?>
+            <button type="button" class="bn-dot<?= $i === 0 ? ' on' : '' ?>" aria-label="第 <?= $i + 1 ?> 张" onclick="bnGo(<?= $i ?>)"></button>
+        <?php endfor; ?>
+    </div>
+    <button type="button" id="bnPause" aria-label="暂停轮播" aria-pressed="false" onclick="bnToggle()">❚❚</button>
+    <?php endif; ?>
 </div>
 <script>
-// 原生JS轮播：每3秒切换
-(function(){
+// 原生JS轮播：每 3 秒切换；带指示点 / 左右箭头 / 方向键 / 暂停键
+(function () {
     var slides = document.querySelectorAll('#banner .slide');
-    var idx = 0;
+    var dots = document.querySelectorAll('#bnDots .bn-dot');
     if (slides.length < 2) return;
-    setInterval(function(){
-        slides[idx].style.display = 'none';
-        idx = (idx + 1) % slides.length;
-        slides[idx].style.display = 'flex';
-    }, 3000);
+    var idx = 0, timer = null, paused = false, DELAY = 3000;
+
+    function show(n) {
+        idx = (n + slides.length) % slides.length;
+        for (var i = 0; i < slides.length; i++) {
+            slides[i].style.display = (i === idx) ? 'flex' : 'none';
+            slides[i].setAttribute('aria-hidden', i === idx ? 'false' : 'true');
+            if (dots[i]) {
+                if (i === idx) { dots[i].className = 'bn-dot on'; dots[i].setAttribute('aria-current', 'true'); }
+                else { dots[i].className = 'bn-dot'; dots[i].removeAttribute('aria-current'); }
+            }
+        }
+    }
+    function next() { show(idx + 1); }
+    function stop() { if (timer) { clearInterval(timer); timer = null; } }
+    function start() { stop(); if (paused) return; timer = setInterval(next, DELAY); }
+
+    // 暴露给按钮的 onclick（避免在 HTML 属性里拼 JS 字符串）
+    window.bnGo   = function (n) { show(n); start(); };
+    window.bnStep = function (d) { show(idx + d); start(); };
+    window.bnToggle = function () {
+        paused = !paused;
+        var b = document.getElementById('bnPause');
+        if (paused) { stop(); b.innerText = '▶'; b.setAttribute('aria-label', '播放轮播'); b.setAttribute('aria-pressed', 'true'); }
+        else { start(); b.innerText = '❚❚'; b.setAttribute('aria-label', '暂停轮播'); b.setAttribute('aria-pressed', 'false'); }
+    };
+
+    var wrap = document.getElementById('banner').parentNode;
+    wrap.addEventListener('mouseenter', stop);
+    wrap.addEventListener('mouseleave', start);
+    wrap.addEventListener('focusin', stop);
+    wrap.addEventListener('focusout', start);
+    wrap.addEventListener('keydown', function (e) {
+        if (e.key === 'ArrowLeft') { window.bnStep(-1); }
+        else if (e.key === 'ArrowRight') { window.bnStep(1); }
+    });
+    document.addEventListener('visibilitychange', function () {
+        if (document.hidden) stop(); else start();   // 后台标签页不必空转
+    });
+    show(0);
+    start();
 })();
 // 轮播点击 → 弹窗展示（大图 + 正文 + 可选「查看详情」；不直接跳转）
 var bannerData = <?= json_encode($bannerData ?? [], JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;

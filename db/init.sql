@@ -181,6 +181,7 @@ CREATE TABLE IF NOT EXISTS web_file (
     name       TEXT    NOT NULL DEFAULT '',                  -- 原始文件名（下载时还原）
     path       TEXT    NOT NULL DEFAULT '',                  -- 存储相对路径 upload/files/xxx.ext
     size       INTEGER NOT NULL DEFAULT 0,                   -- 字节数
+    sort       INTEGER NOT NULL DEFAULT 0,                   -- 展示排序（越小越靠前；相同时按 id）
     created_at TEXT    NOT NULL                              -- 上传时间
 );
 
