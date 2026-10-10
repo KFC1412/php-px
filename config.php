@@ -112,6 +112,9 @@ function db() {
         $pdo->exec('PRAGMA foreign_keys = ON');
         // 开启WAL模式提升并发读写
         $pdo->exec('PRAGMA journal_mode = WAL');
+        // 注意：sync_suppress（同步抑制标记）是**主库常驻表**，不能建在 TEMP——
+        // SQLite 禁止触发器引用 temp 库的对象，建在 TEMP 会让 48 个变更捕获触发器全部报错。
+        // 它由 schema_core_ddl() 建出，并已纳入下面的 need 自检清单。
         // 自检：关键表 + 必需增量列是否齐全；不满足则跑 ensure_schema 修复
         // 注意1：避免循环 require，使用独立的 ensure_schema 函数
         // 注意2：PRAGMA table_info 的列顺序是 (cid, name, type, notnull, dflt_value, pk)，
@@ -131,6 +134,11 @@ function db() {
             'web_content' => ['image', 'link_url'], 'web_file' => ['sort'],
             'trial_book' => [], 'web_setting' => [], 'message' => [],
             'coach_settle' => [], 'schedule_template' => [], 'attendance' => [], 'att_code_try' => [],
+            // Supabase 同步辅助表（lib/sync.php）：老库缺这几张会让后台同步页打不开，纳入自愈。
+            // ⚠️ sync_suppress 尤其不能缺：48 个变更捕获触发器的 WHEN 子句都引用它，
+            //    一旦缺失，任何一次业务写入都会因触发器求值失败而报错回滚。
+            'sync_meta' => [], 'sync_log' => [], 'sync_conflict' => [], 'sync_queue' => [],
+            'sync_suppress' => [],
         ];
         $tbls = $pdo->query("SELECT name FROM sqlite_master WHERE type='table'")->fetchAll(PDO::FETCH_COLUMN);
         $needFix = (bool)array_diff(array_keys($need), $tbls);
@@ -151,9 +159,14 @@ function db() {
         }
         // 触发器自检：student.remain_lesson 完全依赖这 4 个触发器回算，
         // 少任何一个都会让课时静默算错（页面上看不出任何报错），必须纳入自愈范围。
+        // 另外还要确认「实时差异推送」的变更捕获触发器在（16 张表 × 增/改/删 = 48 个）：
+        // 缺了会让本地改动静默同步不上云端，同样看不出异常。抽首尾两个表名 + 总数下限来判。
         if (!$needFix) {
             $trs = $pdo->query("SELECT name FROM sqlite_master WHERE type='trigger'")->fetchAll(PDO::FETCH_COLUMN);
-            if (array_diff(['tr_lesson_log_insert', 'tr_lesson_log_delete', 'tr_lesson_log_update', 'tr_student_update'], $trs)) $needFix = true;
+            $needTr = ['tr_lesson_log_insert', 'tr_lesson_log_delete', 'tr_lesson_log_update', 'tr_student_update',
+                       'tr_syncq_student_ins', 'tr_syncq_student_upd', 'tr_syncq_student_del',
+                       'tr_syncq_message_ins', 'tr_syncq_message_del'];
+            if (array_diff($needTr, $trs) || count($trs) < 52) $needFix = true;
         }
         if ($needFix) {
             // 关键表缺失，调用建表修复函数（不再 require init.php，避免循环依赖）
@@ -205,6 +218,103 @@ function schema_split_sql(string $sql): array {
 
 
 /**
+ * 「实时差异推送」的变更队列表 + 变更捕获触发器（每表 INSERT / UPDATE / DELETE 各一个）。
+ *
+ * 【为什么需要】
+ *   全量/定时同步天生有延迟。要做到「本地一改，云端立刻可见」，就必须在写入发生的那一刻
+ *   把「哪张表、哪一行、发生了什么」记下来。触发器是唯一「零业务侵入」的捕获方式：
+ *   不改任何业务代码，只要往表里写一行，SQLite 就自动入队，再由
+ *   lib/sync.php::sync_flush_queue() 按表批量推送到 Supabase。
+ *
+ * 【为什么用 TEMP 表做抑制开关】
+ *   同步把云端的行写回本地时，同样会触发这些触发器。若不抑制，就会「把刚从云端拉下来的
+ *   数据立刻又推回云端」，甚至来回覆盖。TEMP 表是「连接级」的（每个 PHP 连接各一份），
+ *   于是 A 请求在做同步时，B 请求的正常业务写入不会被误抑制 —— 这是常驻表做不到的。
+ *   ⚠️ sync_suppress 必须由 db() 在建立连接时就创建（见 db() 内的 CREATE TEMP TABLE）。
+ *      实测：TEMP 表不存在时触发器会直接抛 `no such table: main.sync_suppress`，
+ *      连带整个写操作失败回滚 —— 所以那句看似不起眼的建表语句是「不可省略」的。
+ *
+ * 【同一行改多次为什么只留一条】
+ *   sync_queue 上有 UNIQUE(tbl, rid)，触发器用 UPSERT 覆盖：一秒钟改十次也只留一条，
+ *   推送时按 id 读本地最新值，天然去重、天然合并。
+ *
+ * 【删除为什么记 op='del'】
+ *   云端行不能物理删（否则无法区分「真的删了」和「还没推上去」），
+ *   所以推送时只把云端对应行置 _deleted=true 墓碑，桌面端按 _deleted=false 过滤即可。
+ */
+function sync_queue_table_list(): array
+{
+    // ⚠️ 必须与 lib/sync.php::sync_table_modes() 里 'row' 模式的表保持一致。
+    //    只捕获「逐行同步」的表：count 模式的日志/流水表（lesson_log / finance /
+    //    operation_log / att_code_try）只做总量校验、不做行搬运，入队没有意义。
+    //    注意 lesson_log 虽不在列表里，但它回算 student.remain_lesson 时会触发
+    //    student 上的触发器（实测：SQLite 默认 recursive_triggers=0 只禁止触发器自我递归，
+    //    跨表级联是正常激活的），所以「上课扣课时」也会实时同步到云端。
+    return [
+        'student', 'coach', 'court', 'course', 'schedule', 'leave_apply',
+        'notice_user', 'trial_book', 'web_content', 'web_file', 'web_setting',
+        'coach_settle', 'schedule_template', 'attendance', 'users', 'message',
+    ];
+}
+
+function sync_queue_ddl(): array
+{
+    $out = [
+        // ---- 变更队列 ----
+        "CREATE TABLE IF NOT EXISTS sync_queue (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            tbl        TEXT    NOT NULL,
+            rid        INTEGER NOT NULL,
+            op         TEXT    NOT NULL DEFAULT 'set',
+            created_at TEXT    NOT NULL DEFAULT '',
+            tries      INTEGER NOT NULL DEFAULT 0,
+            last_err   TEXT    NOT NULL DEFAULT '',
+            UNIQUE (tbl, rid)
+        )",
+        "CREATE INDEX IF NOT EXISTS idx_sync_queue_tbl ON sync_queue(tbl)",
+        // ---- 同步抑制标记（常驻表，**不是** TEMP 表）----
+        // ⚠️ 为什么不能用 TEMP 表：实测 SQLite 明确禁止触发器引用 temp 库的对象
+        //    （报错 "trigger xxx cannot reference objects in database temp"），
+        //    而 TEMP 表的元数据 sqlite_temp_master 也在 temp 库、同样引用不到。
+        //    所以这张表只能落在主库，并纳入 schema 自愈（缺了会让每次写操作都报错回滚）。
+        // ⚠️ 那跨连接会不会互相误抑制？不会。同步回写时开着事务、持有写锁，
+        //    别的请求的写会阻塞等待；等它拿到锁时，本表已随事务提交而清空。
+        //    这正是「SQLite 单写者」带来的天然隔离。
+        "CREATE TABLE IF NOT EXISTS sync_suppress (
+            tbl  TEXT PRIMARY KEY,
+            ts   TEXT NOT NULL DEFAULT ''
+        )",
+    ];
+
+    // 三个触发器共用同一段 WHEN 抑制条件与 UPSERT 语义，故程序化生成而非手抄 48 遍。
+    foreach (sync_queue_table_list() as $t) {
+        $out[] = "CREATE TRIGGER IF NOT EXISTS tr_syncq_{$t}_ins
+AFTER INSERT ON {$t}
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = '{$t}')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('{$t}', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;";
+        $out[] = "CREATE TRIGGER IF NOT EXISTS tr_syncq_{$t}_upd
+AFTER UPDATE ON {$t}
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = '{$t}')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('{$t}', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;";
+        $out[] = "CREATE TRIGGER IF NOT EXISTS tr_syncq_{$t}_del
+AFTER DELETE ON {$t}
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = '{$t}')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('{$t}', OLD.id, 'del', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;";
+    }
+    return $out;
+}
+
+
+/**
  * 完整 schema 的「可执行真源」（PHP 版）。
  *
  * ⚠️ 铁律：**每次改动数据库结构（db/init.sql），必须同步这里的自修复副本。**
@@ -218,9 +328,10 @@ function schema_split_sql(string $sql): array {
  *
  * 关键表 / 索引 / 触发器：
  *   表 18 张（users…attendance）｜索引 29 个（含唯一约束 idx_settle_uniq、idx_att_uniq）｜触发器 4 个（remain_lesson 回算）
+ *   ＋ 实时同步的 sync_queue 表与 48 个变更捕获触发器（由 sync_queue_ddl() 生成）
  */
 function schema_core_ddl(): array {
-    return [
+    return array_merge([
         "CREATE TABLE IF NOT EXISTS users (
             id          INTEGER PRIMARY KEY AUTOINCREMENT,
             username    TEXT    NOT NULL UNIQUE,
@@ -455,6 +566,51 @@ function schema_core_ddl(): array {
             last_at     TEXT    NOT NULL,
             UNIQUE (schedule_id, student_id)
         )",
+        // ====================================================================
+        // Supabase 远程同步（lib/sync.php）用的 3 张辅助表。
+        //
+        // ⚠️ 这三张表是「同步状态」而不是业务数据，所以刻意保持独立：
+        //    现有 20 张业务表一列都不加，双向同步靠「行哈希 + 集合差」实现，
+        //    这样线上库升级时零风险（不改既有表结构，就不存在迁移失败）。
+        //    对应云端结构见 db/supabase_schema.sql。
+        // ====================================================================
+        "CREATE TABLE IF NOT EXISTS sync_meta (
+            tbl          TEXT PRIMARY KEY,
+            sync_mode    TEXT    NOT NULL DEFAULT 'row',
+            last_push_at TEXT    NOT NULL DEFAULT '',
+            last_pull_at TEXT    NOT NULL DEFAULT '',
+            pushed_rows  INTEGER NOT NULL DEFAULT 0,
+            pulled_rows  INTEGER NOT NULL DEFAULT 0,
+            cloud_cnt    INTEGER NOT NULL DEFAULT 0,
+            local_cnt    INTEGER NOT NULL DEFAULT 0,
+            checksum     TEXT    NOT NULL DEFAULT '',
+            updated_at   TEXT    NOT NULL DEFAULT ''
+        )",
+        "CREATE TABLE IF NOT EXISTS sync_log (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            direction  TEXT    NOT NULL,
+            started_at TEXT    NOT NULL,
+            ended_at   TEXT    NOT NULL DEFAULT '',
+            ok         INTEGER NOT NULL DEFAULT 0,
+            pushed     INTEGER NOT NULL DEFAULT 0,
+            pulled     INTEGER NOT NULL DEFAULT 0,
+            conflicts  INTEGER NOT NULL DEFAULT 0,
+            detail     TEXT    NOT NULL DEFAULT ''
+        )",
+        "CREATE TABLE IF NOT EXISTS sync_conflict (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            tbl        TEXT    NOT NULL,
+            rid        INTEGER NOT NULL,
+            uid        TEXT    NOT NULL DEFAULT '',
+            local_json TEXT    NOT NULL DEFAULT '',
+            cloud_json TEXT    NOT NULL DEFAULT '',
+            local_time TEXT    NOT NULL DEFAULT '',
+            cloud_time TEXT    NOT NULL DEFAULT '',
+            resolution TEXT    NOT NULL DEFAULT 'pending',
+            created_at TEXT    NOT NULL,
+            UNIQUE (tbl, rid)
+        )",
+        "CREATE INDEX IF NOT EXISTS idx_sync_log_time ON sync_log(started_at)",
         "CREATE INDEX IF NOT EXISTS idx_schedule_student ON schedule(student_id)",
         "CREATE INDEX IF NOT EXISTS idx_schedule_coach ON schedule(coach_id)",
         "CREATE INDEX IF NOT EXISTS idx_schedule_court ON schedule(court_id)",
@@ -519,7 +675,7 @@ AFTER UPDATE OF name, phone, password, status ON student
 BEGIN
     UPDATE student SET updated_at = datetime('now', '+8 hours') WHERE id = OLD.id;
 END;",
-    ];
+    ], sync_queue_ddl());
 }
 
 // 数据库自修复函数：建表 + 补列 + 补索引 + 补触发器，并插入默认管理员与配置
@@ -1126,4 +1282,42 @@ function contact_link(string $phone): string {
     $phone = trim($phone);
     if ($phone === '') return '<span style="color:#999">未填写</span>';
     return '<a href="tel:' . xclean(rawurlencode($phone)) . '" title="点击拨号">' . xclean($phone) . '</a>';
+}
+
+// ---------------------------------------------------------------------------
+// 差异实时推送：请求收尾时，把本次产生的数据变更自动推送到 Supabase。
+//
+// 为什么挂在这里，而不是每个业务文件里各写一遍：
+//   · 变更由 SQLite 触发器捕获进 sync_queue（见 sync_queue_ddl()），任何写入路径都覆盖得到，
+//     业务代码一行都不用改；
+//   · 绝大多数请求没有任何数据变更，此时连 lib/sync.php 都不会被加载 —— 开销接近于零；
+//   · 真有变更时，先在 PHP-FPM 下把响应发给浏览器再慢慢推，用户感觉不到等待。
+//
+// 需要临时关掉（比如批量导入时不想每插一条就推一次）：
+//   在入口处先 define('SYNC_AUTOPUSH_OFF', 1) 即可。
+if (!defined('SYNC_AUTOPUSH_OFF')) {
+    register_shutdown_function('sync_shutdown_hook');
+}
+
+function sync_shutdown_hook(): void {
+    try {
+        // 同步流程自身正在跑（sync_run 等）时不再叠加一次，避免无谓的重复推送
+        if (defined('SYNC_IN_PROGRESS')) return;
+        $pdo = $GLOBALS['__pdo'] ?? null;
+        if (!$pdo instanceof PDO) return;                       // 本次请求压根没碰数据库
+        $n = (int)$pdo->query("SELECT COUNT(*) FROM sync_queue")->fetchColumn();
+        if ($n <= 0) return;                                    // 无待推送项 —— 最常见的路径
+
+        // 会话数据已写完就赶紧放开锁，否则同一用户的后续请求会被这轮推送堵住
+        if (function_exists('session_status') && session_status() === PHP_SESSION_ACTIVE) {
+            @session_write_close();
+        }
+        // FPM 下先把响应发给客户端，再去做网络请求
+        if (function_exists('fastcgi_finish_request')) { @fastcgi_finish_request(); }
+
+        require_once __DIR__ . '/lib/sync.php';
+        sync_autopush();
+    } catch (Throwable $e) {
+        // 老库尚未自愈出 sync_queue 表等情况一律静默：收尾逻辑绝不能影响业务响应
+    }
 }

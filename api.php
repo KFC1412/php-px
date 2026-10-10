@@ -34,6 +34,7 @@ switch ($action) {
     case 'finance':    api_finance();     break;  // 财务记录
     case 'signin':     api_signin();      break;  // 学员签到码签到
     case 'profile':    api_profile();     break;  // 当前用户信息
+    case 'changes':    api_changes();     break;  // 变更概览（桌面端增量拉取用）
     case 'site':       api_site_info();   break;  // 站点信息（公开）
     default:
         json_out(['code' => 1, 'msg' => '未知操作'], 400);
@@ -527,5 +528,67 @@ function api_site_info() {
         'address'      => site_config('contact_address') ?: '',
         'business_hours'=> site_config('business_hours') ?: '',
         'app_ver'      => app_ver_text(),
+    ]]);
+}
+
+// ================================================================
+// 变更概览：GET ?action=changes[&since=YYYY-MM-DD HH:MM:SS]
+//
+// 配合「差异实时推送」使用：服务器这边一有改动就实时推到 Supabase，
+// 桌面端（易语言）拿着这里返回的 cloud.url + cloud.anon_key 直连 Supabase 读增量，
+// 不必每次都来问服务器要全量数据。
+//
+// 返回各表的 mode（row=逐行同步 / count=只比总量）、count（本地行数）、
+// changed（给了 since 时：该时间点之后有更新的行数；表没有 updated_at 列则为 null）。
+//
+// ⚠️ 这里下发的 anon_key 是**只读钥匙**：云端 RLS 只放行 px_v_* 视图，
+//    看不到 password 列。service_role key 永远不会出现在这个接口里。
+// ================================================================
+function api_changes() {
+    if (!is_admin_logged_in()) {
+        json_out(['code' => 1, 'msg' => '未登录或无权限'], 401);
+    }
+    require_once __DIR__ . '/lib/sync.php';
+
+    $cfg   = sync_config();
+    $since = trim((string)($_GET['since'] ?? ''));
+    if ($since !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}( \d{2}:\d{2}:\d{2})?$/', $since)) {
+        json_out(['code' => 1, 'msg' => 'since 格式应为 YYYY-MM-DD 或 YYYY-MM-DD HH:MM:SS'], 400);
+    }
+
+    $pdo    = db();
+    $tables = [];
+    foreach (sync_table_modes() as $t => $mode) {
+        $item = ['mode' => $mode, 'count' => 0, 'changed' => null];
+        try {
+            $item['count'] = (int)$pdo->query("SELECT COUNT(*) FROM \"{$t}\"")->fetchColumn();
+            if ($since !== '') {
+                $cols = $pdo->query("SELECT name FROM pragma_table_info('{$t}')")->fetchAll(PDO::FETCH_COLUMN) ?: [];
+                if (in_array('updated_at', $cols, true)) {
+                    $st = $pdo->prepare("SELECT COUNT(*) FROM \"{$t}\" WHERE updated_at > ?");
+                    $st->execute([$since]);
+                    $item['changed'] = (int)$st->fetchColumn();
+                }
+            }
+        } catch (Throwable $e) {
+            // 单张表查询失败不影响整体返回
+        }
+        $tables[$t] = $item;
+    }
+
+    json_out(['code' => 0, 'data' => [
+        'server_time' => date('Y-m-d H:i:s'),
+        'cursor'      => date('Y-m-d H:i:s'),      // 下次原样带回做 since
+        'enabled'     => !empty($cfg['enabled']),
+        'pending'     => sync_queue_count(),
+        'cloud'       => [
+            'url'      => $cfg['url'],
+            'anon_key' => $cfg['anon_key'],
+            'ready'    => ($cfg['url'] !== '' && $cfg['anon_key'] !== ''),
+            'hint'     => '用 anon_key 读只读视图取增量，例如 '
+                        . 'GET {url}/rest/v1/px_v_student?select=*&_deleted=eq.false&_updated_at=gt.{since}；'
+                        . 'service_role key 只留在服务器，不会下发。',
+        ],
+        'tables'      => $tables,
     ]]);
 }

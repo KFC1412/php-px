@@ -25,6 +25,7 @@ $nav = [
     'message_admin.php'   => '留言管理',
     'trial_admin.php'     => '体验预约',
     'backup.php'          => '数据库备份',
+    'supabase.php'        => '云端同步',
     'db_admin.php'        => '数据库管理',
 ];
 ?>

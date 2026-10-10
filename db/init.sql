@@ -1,4 +1,4 @@
--- 羽毛球培训管理系统 - 完整建表SQL脚本
+-- 培训管理系统 - 完整建表SQL脚本
 -- 数据库：SQLite，启用WAL模式与外键约束
 -- 时区：Asia/Shanghai（由PHP层date_default_timezone_set控制）
 
@@ -290,6 +290,49 @@ CREATE TABLE IF NOT EXISTS att_code_try (
     UNIQUE (schedule_id, student_id)
 );
 
+-- ============ Supabase 远程同步辅助表（lib/sync.php） ============
+-- ⚠️ 这三张表存的是「同步状态」，不是业务数据。
+--    刻意保持独立：现有业务表一列都不加，双向同步靠「行哈希 + 集合差」实现，
+--    线上库升级因此零风险。对应云端结构见 db/supabase_schema.sql。
+CREATE TABLE IF NOT EXISTS sync_meta (
+    tbl          TEXT PRIMARY KEY,                           -- 本地表名
+    sync_mode    TEXT    NOT NULL DEFAULT 'row',             -- row=逐行同步 count=只比总量
+    last_push_at TEXT    NOT NULL DEFAULT '',                -- 最近一次成功推送时间
+    last_pull_at TEXT    NOT NULL DEFAULT '',                -- 最近一次成功拉取时间
+    pushed_rows  INTEGER NOT NULL DEFAULT 0,                 -- 最近一次推送行数
+    pulled_rows  INTEGER NOT NULL DEFAULT 0,                 -- 最近一次拉取行数
+    cloud_cnt    INTEGER NOT NULL DEFAULT 0,                 -- 云端行数（快照）
+    local_cnt    INTEGER NOT NULL DEFAULT 0,                 -- 本地行数（快照）
+    checksum     TEXT    NOT NULL DEFAULT '',                -- 本地整表校验和
+    updated_at   TEXT    NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS sync_log (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    direction  TEXT    NOT NULL,                             -- push/pull/bidirectional/snapshot/guard
+    started_at TEXT    NOT NULL,
+    ended_at   TEXT    NOT NULL DEFAULT '',
+    ok         INTEGER NOT NULL DEFAULT 0,                   -- 1=成功 0=失败
+    pushed     INTEGER NOT NULL DEFAULT 0,
+    pulled     INTEGER NOT NULL DEFAULT 0,
+    conflicts  INTEGER NOT NULL DEFAULT 0,
+    detail     TEXT    NOT NULL DEFAULT ''                   -- JSON 或人话摘要
+);
+
+CREATE TABLE IF NOT EXISTS sync_conflict (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    tbl        TEXT    NOT NULL,                             -- 冲突所在表
+    rid        INTEGER NOT NULL,                             -- 冲突行 id
+    uid        TEXT    NOT NULL DEFAULT '',                  -- 云端 _uid（便于定位）
+    local_json TEXT    NOT NULL DEFAULT '',                  -- 服务器侧快照
+    cloud_json TEXT    NOT NULL DEFAULT '',                  -- 云端侧快照
+    local_time TEXT    NOT NULL DEFAULT '',
+    cloud_time TEXT    NOT NULL DEFAULT '',
+    resolution TEXT    NOT NULL DEFAULT 'pending',           -- pending/local_win/cloud_win/manual
+    created_at TEXT    NOT NULL,
+    UNIQUE (tbl, rid)
+);
+
 -- ============ 索引（关联字段建立索引） ============
 CREATE INDEX IF NOT EXISTS idx_schedule_student  ON schedule(student_id);
 CREATE INDEX IF NOT EXISTS idx_schedule_coach    ON schedule(coach_id);
@@ -319,6 +362,417 @@ CREATE INDEX IF NOT EXISTS idx_tpl_status       ON schedule_template(status);
 CREATE INDEX IF NOT EXISTS idx_att_schedule     ON attendance(schedule_id);
 CREATE INDEX IF NOT EXISTS idx_att_student      ON attendance(student_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_att_uniq  ON attendance(schedule_id, student_id);
+CREATE INDEX IF NOT EXISTS idx_sync_log_time  ON sync_log(started_at);
+
+-- ============ 实时差异推送：变更队列表 + 变更捕获触发器 ============
+-- 与 config.php::sync_queue_ddl() 是同一份内容的两个真源，改一处必须同步另一处。
+-- 业务表一写，SQLite 就把「哪张表哪一行发生了什么」记进 sync_queue，
+-- 由 lib/sync.php::sync_flush_queue() 按表批量推到 Supabase，实现近实时同步。
+CREATE TABLE IF NOT EXISTS sync_queue (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    tbl        TEXT    NOT NULL,                    -- 本地表名
+    rid        INTEGER NOT NULL,                    -- 行 id
+    op         TEXT    NOT NULL DEFAULT 'set',      -- set=新增或修改 del=已删除
+    created_at TEXT    NOT NULL DEFAULT '',         -- 入队时间（北京时间）
+    tries      INTEGER NOT NULL DEFAULT 0,          -- 推送失败重试次数
+    last_err   TEXT    NOT NULL DEFAULT '',         -- 最近一次失败原因
+    UNIQUE (tbl, rid)                                -- 同一行只留一条（UPSERT 覆盖）
+);
+CREATE INDEX IF NOT EXISTS idx_sync_queue_tbl ON sync_queue(tbl);
+
+-- 同步抑制标记：同步把云端数据回写本地时，先往这里插一行（同一事务内），
+-- 让捕获触发器闭嘴，避免「刚拉下来的数据立刻又推回云端」。
+-- ⚠️ 必须是主库常驻表，不能是 TEMP 表：SQLite 禁止触发器引用 temp 库的对象，
+--    建在 TEMP 会让下面 48 个触发器全部求值失败、业务写入统统回滚。
+-- tbl='*' 表示抑制所有表的入队；也可以只写具体表名。
+CREATE TABLE IF NOT EXISTS sync_suppress (
+    tbl  TEXT PRIMARY KEY,
+    ts   TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_student_ins
+AFTER INSERT ON student
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'student')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('student', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_student_upd
+AFTER UPDATE ON student
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'student')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('student', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_student_del
+AFTER DELETE ON student
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'student')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('student', OLD.id, 'del', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_coach_ins
+AFTER INSERT ON coach
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'coach')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('coach', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_coach_upd
+AFTER UPDATE ON coach
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'coach')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('coach', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_coach_del
+AFTER DELETE ON coach
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'coach')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('coach', OLD.id, 'del', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_court_ins
+AFTER INSERT ON court
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'court')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('court', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_court_upd
+AFTER UPDATE ON court
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'court')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('court', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_court_del
+AFTER DELETE ON court
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'court')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('court', OLD.id, 'del', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_course_ins
+AFTER INSERT ON course
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'course')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('course', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_course_upd
+AFTER UPDATE ON course
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'course')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('course', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_course_del
+AFTER DELETE ON course
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'course')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('course', OLD.id, 'del', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_schedule_ins
+AFTER INSERT ON schedule
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'schedule')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('schedule', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_schedule_upd
+AFTER UPDATE ON schedule
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'schedule')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('schedule', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_schedule_del
+AFTER DELETE ON schedule
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'schedule')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('schedule', OLD.id, 'del', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_leave_apply_ins
+AFTER INSERT ON leave_apply
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'leave_apply')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('leave_apply', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_leave_apply_upd
+AFTER UPDATE ON leave_apply
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'leave_apply')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('leave_apply', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_leave_apply_del
+AFTER DELETE ON leave_apply
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'leave_apply')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('leave_apply', OLD.id, 'del', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_notice_user_ins
+AFTER INSERT ON notice_user
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'notice_user')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('notice_user', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_notice_user_upd
+AFTER UPDATE ON notice_user
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'notice_user')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('notice_user', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_notice_user_del
+AFTER DELETE ON notice_user
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'notice_user')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('notice_user', OLD.id, 'del', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_trial_book_ins
+AFTER INSERT ON trial_book
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'trial_book')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('trial_book', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_trial_book_upd
+AFTER UPDATE ON trial_book
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'trial_book')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('trial_book', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_trial_book_del
+AFTER DELETE ON trial_book
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'trial_book')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('trial_book', OLD.id, 'del', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_web_content_ins
+AFTER INSERT ON web_content
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'web_content')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('web_content', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_web_content_upd
+AFTER UPDATE ON web_content
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'web_content')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('web_content', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_web_content_del
+AFTER DELETE ON web_content
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'web_content')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('web_content', OLD.id, 'del', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_web_file_ins
+AFTER INSERT ON web_file
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'web_file')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('web_file', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_web_file_upd
+AFTER UPDATE ON web_file
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'web_file')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('web_file', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_web_file_del
+AFTER DELETE ON web_file
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'web_file')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('web_file', OLD.id, 'del', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_web_setting_ins
+AFTER INSERT ON web_setting
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'web_setting')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('web_setting', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_web_setting_upd
+AFTER UPDATE ON web_setting
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'web_setting')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('web_setting', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_web_setting_del
+AFTER DELETE ON web_setting
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'web_setting')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('web_setting', OLD.id, 'del', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_coach_settle_ins
+AFTER INSERT ON coach_settle
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'coach_settle')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('coach_settle', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_coach_settle_upd
+AFTER UPDATE ON coach_settle
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'coach_settle')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('coach_settle', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_coach_settle_del
+AFTER DELETE ON coach_settle
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'coach_settle')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('coach_settle', OLD.id, 'del', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_schedule_template_ins
+AFTER INSERT ON schedule_template
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'schedule_template')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('schedule_template', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_schedule_template_upd
+AFTER UPDATE ON schedule_template
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'schedule_template')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('schedule_template', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_schedule_template_del
+AFTER DELETE ON schedule_template
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'schedule_template')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('schedule_template', OLD.id, 'del', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_attendance_ins
+AFTER INSERT ON attendance
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'attendance')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('attendance', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_attendance_upd
+AFTER UPDATE ON attendance
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'attendance')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('attendance', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_attendance_del
+AFTER DELETE ON attendance
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'attendance')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('attendance', OLD.id, 'del', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_users_ins
+AFTER INSERT ON users
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'users')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('users', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_users_upd
+AFTER UPDATE ON users
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'users')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('users', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_users_del
+AFTER DELETE ON users
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'users')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('users', OLD.id, 'del', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_message_ins
+AFTER INSERT ON message
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'message')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('message', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_message_upd
+AFTER UPDATE ON message
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'message')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('message', NEW.id, 'set', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_syncq_message_del
+AFTER DELETE ON message
+WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'message')
+BEGIN
+    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('message', OLD.id, 'del', datetime('now','+8 hours'))
+    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
+END;
 
 -- ============ 触发器：lesson_log变动自动同步student.remain_lesson ============
 -- 学员剩余课时 = 该学员所有流水change_num求和
