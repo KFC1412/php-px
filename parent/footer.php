@@ -1,0 +1,4 @@
+</div>
+<div class="footer"><?= xclean(site_config('site_name') ?: '阳光羽毛球培训中心') ?> · 家长端 &copy; <?= date('Y') ?> · <?= xclean(app_ver_text()) ?></div>
+</body>
+</html>

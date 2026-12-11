@@ -49,6 +49,48 @@
     function init() {
         var list = document.querySelectorAll('input[data-age-tip]');
         for (var i = 0; i < list.length; i++) bind(list[i]);
+        bindGuardian();
+    }
+
+    /* ------------------------------------------------------------------------
+     * 监护人区块：按出生日期自动显示/隐藏（未成年才需要）
+     * 用法：<div id="guardianBox">…</div> + <input id="birthday"> + <span id="guardianTip">
+     * 口径同后端 student_is_minor()：生日为空或非法 → 按未成年处理（保守兜底）。
+     * ---------------------------------------------------------------------- */
+    function bindGuardian() {
+        var box = document.getElementById('guardianBox');
+        var bd = document.getElementById('birthday');
+        if (!box || !bd) return;
+        var tip = document.getElementById('guardianTip');
+        var name = document.getElementById('guardian_name');
+        var phone = document.getElementById('guardian_phone');
+
+        function sync() {
+            var v = (bd.value || '').trim();
+            var minor = true, txt = '';
+            if (v === '') {
+                txt = '（生日未填，按未成年人处理）';
+            } else {
+                var r = ageOf(v);
+                if (r.err) {
+                    txt = '（' + r.err + '，暂按未成年人处理）';
+                } else if (r.age < 18) {
+                    minor = true;
+                    txt = '（' + r.age + ' 岁，未成年）';
+                } else {
+                    minor = false;
+                    txt = '（' + r.age + ' 岁，已成年，无需监护人）';
+                }
+            }
+            box.style.display = minor ? '' : 'none';
+            if (tip) tip.textContent = txt;
+            // 成年后这几个输入框不参与提交，避免把旧值带进来又存回去
+            if (name) name.disabled = !minor;
+            if (phone) phone.disabled = !minor;
+        }
+        bd.addEventListener('change', sync);
+        bd.addEventListener('input', sync);
+        sync();
     }
 
     if (document.readyState === 'loading') {

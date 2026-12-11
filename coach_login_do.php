@@ -14,13 +14,15 @@ $password = v_post('password', '', false);
 
 if (!v_all([v_phone($phone), v_blen($password, 6, 0)])) {
     record_login_fail('coach_pub');
+    login_guard_fail('coach', $phone);
     header('Location: ' . site_url('coach_login.php?msg=err'));
     exit;
 }
 
-// 防暴力破解
+// 防暴力破解：session+IP 之外再加账号维度（落库，换 IP 也绕不过）
 $limit = check_login_limit('coach_pub');
-if (!$limit['ok']) {
+$guard = login_guard_check('coach', $phone);
+if (!$limit['ok'] || !$guard['ok']) {
     header('Location: ' . site_url('coach_login.php?msg=lock'));
     exit;
 }
@@ -31,6 +33,7 @@ $coach = $stmt->fetch();
 
 if (!$coach || $coach['password'] === '' || !password_verify($password, $coach['password'])) {
     record_login_fail('coach_pub');
+    login_guard_fail('coach', $phone);
     header('Location: ' . site_url('coach_login.php?msg=err'));
     exit;
 }
@@ -44,6 +47,7 @@ if ($coach['status'] == 2) {
 }
 
 clear_login_fail('coach_pub');
+login_guard_clear('coach', $phone);
 coach_login_ok(['id' => $coach['id'], 'name' => $coach['name'], 'phone' => $coach['phone']]);
 header('Location: ' . site_url('coach/index.php'));
 exit;

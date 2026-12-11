@@ -22,7 +22,18 @@ $sql = "SELECT ll.*, s.name AS stu_name, s.phone AS stu_phone, sc.start_time AS 
 $params = [$monthStart, $monthEnd];
 if ($studentId > 0) { $sql .= " AND ll.student_id=?"; $params[] = $studentId; }
 if ($typeFilter !== '') { $sql .= " AND ll.type=?"; $params[] = $typeFilter; }
-$sql .= " ORDER BY ll.id DESC";
+
+// 先数总数再取当页：一个月的流水上千条，全量取会让页面明显发卡
+$countSql = "SELECT COUNT(*) FROM lesson_log ll WHERE ll.created_at BETWEEN ? AND ?";
+$countParams = [$monthStart, $monthEnd];
+if ($studentId > 0) { $countSql .= " AND ll.student_id=?"; $countParams[] = $studentId; }
+if ($typeFilter !== '') { $countSql .= " AND ll.type=?"; $countParams[] = $typeFilter; }
+$cs = $pdo->prepare($countSql);
+$cs->execute($countParams);
+$logTotal = (int)$cs->fetchColumn();
+list($logPage, $logPer, $logOffset) = page_ctx(50);
+
+$sql .= " ORDER BY ll.id DESC LIMIT " . (int)$logPer . " OFFSET " . (int)$logOffset;
 $stmt = $pdo->prepare($sql);
 $stmt->execute($params);
 $list = $stmt->fetchAll();
@@ -85,5 +96,6 @@ if ($studentId > 0) {
             </tr>
         <?php endforeach; endif; ?>
     </table></div>
+    <?= pager_html($logTotal, $logPer, $logPage) ?>
 </div>
 <?php require __DIR__ . '/footer.php'; ?>

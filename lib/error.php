@@ -77,6 +77,7 @@ function msg_sites(): array {
                 'pwderr'   => '登录密码长度需6-20位',
                 'phoneerr' => '手机号格式不正确',
                 'dup'      => '该手机号已被其他教练占用',
+                'emailbad' => '邮箱格式不正确（留空表示不接收邮件通知）',
             ],
         ],
         'admin.coach_settle' => [
@@ -193,20 +194,25 @@ function msg_sites(): array {
         ],
         'admin.student.edit' => [
             'default' => 'ok',
-            'err'     => ['err'],
+            'err'     => ['err', 'guardian'],
             'map'     => [
-                'ok'  => '保存成功',
-                'err' => '保存失败：手机号已被占用或字段校验未通过',
+                'ok'       => '保存成功',
+                'err'      => '保存失败：手机号已被占用或字段校验未通过',
+                'guardian' => '监护人信息不完整：姓名 2~20 字、关系需在下拉项内、电话为 11 位手机号（三项要么都填、要么都不填）',
+                'minor'    => '该学员未满 18 周岁（或生日未填），不能归档监护人信息；请先核对出生日期',
+                'emailbad' => '邮箱格式不正确（留空表示不接收邮件通知）',
             ],
         ],
         'admin.student.add' => [
             'default' => 'err',
             'ok'      => ['ok'],
             'map'     => [
-                'ok'   => '开通成功',
-                'err'  => '开通失败，请检查输入',
-                'dup'  => '手机号已被注册',
-                'csrf' => 'CSRF校验失败',
+                'ok'       => '开通成功',
+                'err'      => '开通失败，请检查输入',
+                'dup'      => '手机号已被注册',
+                'guardian' => '监护人信息不完整：姓名 2~20 字、关系需在下拉项内、电话为 11 位手机号（三项要么都填、要么都不填）',
+                'emailbad' => '邮箱格式不正确（留空表示不接收邮件通知）',
+                'csrf'     => 'CSRF校验失败',
             ],
         ],
         'admin.student.list' => [
@@ -216,6 +222,28 @@ function msg_sites(): array {
                 'ok'      => '操作成功',
                 'err'     => '操作失败',
                 'resetok' => '密码已重置为123456',
+            ],
+        ],
+        'admin.contract' => [
+            'default' => 'ok',
+            'err'     => ['err'],
+            'map'     => [
+                'ok'        => '操作成功',
+                'confirmok' => '合同已确认生效，可打印存档',
+                'voidok'    => '合同已作废（记录保留，可随时查阅）',
+                'err'       => '操作失败，请检查输入或联系管理员',
+            ],
+        ],
+        'admin.contract_edit' => [
+            'default' => 'err',
+            'ok'      => ['ok'],
+            'map'     => [
+                'ok'        => '合同已生成，请把签署链接发送给家长',
+                'err'       => '生成失败：请检查学员、课时、金额、日期等输入',
+                'nostudent' => '请选择签约学员',
+                'notpl'     => '请选择合同模板（或先在模板管理中新增一份）',
+                'nobody'    => '合同正文不能为空',
+                'minor'     => '未成年人合同需填写监护人姓名、与学员关系及 11 位手机号；如学员已成年，请取消「未成年人合同」勾选',
             ],
         ],
         'admin.trial_admin' => [
@@ -299,6 +327,15 @@ function msg_sites(): array {
         ],
 
         // ---------------- 学员端 ----------------
+        // 合同签订（2026-12-10 新增）：列表页 own 的提示，签署动作在公开签署页完成。
+        'student.contract' => [
+            'default' => 'err',
+            'ok'      => ['ok'],
+            'map'     => [
+                'ok'  => '操作成功',
+                'err' => '操作失败，请稍后再试',
+            ],
+        ],
         'student.my_schedule' => [
             'default' => 'err',
             'ok'      => ['ok'],
@@ -322,6 +359,7 @@ function msg_sites(): array {
                 //    否则提交密码成功时资料卡片也会弹一条「密码修改成功」。
                 'infook'  => '资料已保存',
                 'infoerr' => '资料保存失败：性别、出生日期或级别不符合要求',
+                'infoemail' => '邮箱格式不正确（留空表示不接收邮件通知）',
             ],
         ],
         // 教练个人资料页（coach/profile.php）。
@@ -336,6 +374,7 @@ function msg_sites(): array {
                 'err'     => '原密码错误或新密码不合规',
                 'infook'  => '资料已保存',
                 'infoerr' => '资料保存失败：性别、出生日期或级别不符合要求',
+                'infoemail' => '邮箱格式不正确（留空表示不接收邮件通知）',
             ],
         ],
         // 学员自助签到落地页（sign_in.php）。改造前该页没有 $msgMap、提示是运行时拼串，
@@ -372,7 +411,37 @@ function msg_sites(): array {
             ],
         ],
 
+        // 家长端登录（parent_login.php）：监护人手机 + 学员手机
+        'parent.login' => [
+            'default' => 'err',
+            'ok'      => ['ok'],
+            'map'     => [
+                'err'  => '监护人手机号与学员手机号不匹配',
+                'none' => '该学员还没有登记监护人信息，请联系机构前台补录',
+                'stop' => '该学员账号已停用，家长端暂不可用',
+                'lock' => '登录失败次数过多，请稍后再试',
+                'ok'   => '已安全退出',
+                'need' => '请先登录家长端',
+            ],
+        ],
+
         // ---------------- 前台 ----------------
+        // 公开签署页（contract_sign.php）：家长凭令牌打开，无需登录。
+        'public.contract' => [
+            'default' => 'err',
+            'ok'      => ['ok'],
+            'map'     => [
+                'ok'       => '签署成功，合同已提交待机构盖章确认',
+                'err'      => '签署失败，请稍后重试',
+                'noname'   => '请填写签署人姓名（2～20个字）',
+                'noagree'  => '请先勾选「我已阅读并同意本合同全部条款」',
+                'noguardian' => '未成年人合同需填写与学员的关系及 11 位监护人手机号',
+                'signed'   => '该合同已经签署，无需重复提交',
+                'void'     => '该合同已作废，无法签署，请联系机构',
+                'expired'  => '签署链接已过期，请联系机构重新发起',
+                'notfound' => '签署链接无效或合同不存在',
+            ],
+        ],
         'public.trial_book' => [
             'default' => 'err',
             'ok'      => ['ok'],
@@ -523,7 +592,10 @@ function err_page(int $code, string $title, string $detail = '', array $opt = []
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title><?= xclean($title) ?> - <?= xclean($siteName) ?></title>
-<link rel="stylesheet" href="<?= site_url('static/css/common.css') ?>">
+<link rel="stylesheet" href="<?= asset_url('static/css/common.css') ?>">
+<link rel="icon" href="<?= site_url('static/img/favicon.ico') ?>" sizes="any">
+<link rel="icon" type="image/png" href="<?= site_url('static/img/favicon-32.png') ?>" sizes="32x32">
+<link rel="apple-touch-icon" href="<?= site_url('static/img/apple-touch-icon.png') ?>" sizes="180x180">
 <style>
 /* 错误页自带样式：不依赖任何前台/后台布局，未登录状态也要能正常显示 */
 body.err-body { background: #f5f6f8; margin: 0; padding: 0; }

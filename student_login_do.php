@@ -23,10 +23,17 @@ if (!$limit['ok']) {
     header('Location: ' . site_url('student_login.php?msg=lock' . $backQuery));
     exit;
 }
+// 账号维度限流（落库），手机号被反复试错时即使换 IP 也会被锁
+$guard = login_guard_check('student', $phone);
+if (!$guard['ok']) {
+    header('Location: ' . site_url('student_login.php?msg=lock' . $backQuery));
+    exit;
+}
 
 // 后端校验手机号格式与密码长度
 if (!v_all([v_phone($phone), v_blen($password, 6, 0)])) {
     record_login_fail($lockKey);
+    login_guard_fail('student', $phone);
     header('Location: ' . site_url('student_login.php?msg=err' . $backQuery));
     exit;
 }
@@ -40,12 +47,14 @@ $stu = $stmt->fetch();
 // 账号不存在或密码错误或账号已禁用
 if (!$stu || !password_verify($password, $stu['password']) || (int)$stu['status'] !== 1) {
     record_login_fail($lockKey);
+    login_guard_fail('student', $phone);
     header('Location: ' . site_url('student_login.php?msg=err' . $backQuery));
     exit;
 }
 
 // 登录成功
 clear_login_fail($lockKey);
+login_guard_clear('student', $phone);
 student_login_ok([
     'id'    => $stu['id'],
     'name'  => $stu['name'],

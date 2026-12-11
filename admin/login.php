@@ -1,4 +1,4 @@
-﻿<?php
+<?php
 // 管理员登录页 - 仅显示登录表单与提示信息
 // 登录处理在 login_do.php 中执行
 require_once __DIR__ . '/../auth.php';
@@ -22,7 +22,10 @@ $msgHtml = $limit['ok']
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <title>管理员登录 - 羽毛球培训管理系统</title>
-<link rel="stylesheet" href="<?= site_url('static/css/common.css') ?>">
+<link rel="stylesheet" href="<?= asset_url('static/css/common.css') ?>">
+<link rel="icon" href="<?= site_url('static/img/favicon.ico') ?>" sizes="any">
+<link rel="icon" type="image/png" href="<?= site_url('static/img/favicon-32.png') ?>" sizes="32x32">
+<link rel="apple-touch-icon" href="<?= site_url('static/img/apple-touch-icon.png') ?>" sizes="180x180">
 </head>
 <body>
 <div class="login-wrap">

@@ -1,4 +1,4 @@
-﻿<?php
+<?php
 // 在线留言表单 - 访客提交咨询
 require_once __DIR__ . '/config.php';
 require __DIR__ . '/header.php';

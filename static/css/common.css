@@ -241,6 +241,31 @@ h2 .more:hover { text-decoration: underline; }
 .badge.blue { background: #bbdefb; color: #0d47a1; }
 .badge.gray { background: #eee; color: #666; }
 
+/* ============ 分页条（lib/paginate.php 输出）============ */
+.pager {
+    margin: 10px 0 2px;
+    font-size: 13px;
+    line-height: 2;
+}
+.pager .pg-info { color: #777; margin-right: 8px; }
+.pager .pg-btn {
+    display: inline-block;
+    min-width: 26px;
+    padding: 0 8px;
+    margin-right: 4px;
+    border: 1px solid #ccc;
+    border-radius: 2px;
+    background: #f7f7f7;
+    color: #333;
+    text-align: center;
+    text-decoration: none;
+    line-height: 22px;
+}
+.pager a.pg-btn:hover { background: #e8f0fe; border-color: #1565c0; color: #1565c0; }
+.pager .pg-cur { background: #1565c0; border-color: #1565c0; color: #fff; }
+.pager .pg-off { color: #bbb; background: #fafafa; }
+.pager .pg-dot { color: #999; margin-right: 4px; }
+
 /* ============ 模态弹窗 ============ */
 .modal-mask {
     position: fixed; top: 0; left: 0; right: 0; bottom: 0;
@@ -273,6 +298,31 @@ h2 .more:hover { text-decoration: underline; }
 }
 .login-wrap h1 { text-align: center; margin-bottom: 16px; font-size: 20px; }
 .login-wrap .form-row label { width: 80px; }
+
+/* ============ 控件区内的说明性 label（勾选项、附注等） ============ */
+/* 背景：.form-row label 的样式是给「左侧标题列」用的（固定宽度 100px / 登录页 80px）。
+   但控件区 .ctrl 内部也常写 <label>（如「信任此设备」「本合同为未成年人合同」），
+   它属于正文内容，一旦继承标题列宽度就会被压成一字一行。
+   这里同时带 .ctrl 与 .login-wrap 前缀，特异性高过上面两条宽度规则，
+   不依赖定义顺序，也不需要用 !important。 */
+.form-row .ctrl label,
+.login-wrap .form-row .ctrl label {
+    display: block;
+    width: auto;
+    padding-right: 0;
+    font-weight: normal;
+    color: #333;
+}
+/* 勾选项：复选框定在顶部，文字占满剩余宽度并自然换行 */
+.form-row .ctrl label.chk,
+.login-wrap .form-row .ctrl label.chk {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    line-height: 1.6;
+    margin-top: 6px;
+}
+.form-row .ctrl label.chk input { width: auto; flex: none; margin: 3px 0 0; }
 
 /* ============ 页脚 ============ */
 .footer {

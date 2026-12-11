@@ -20,6 +20,7 @@ $amount = v_post_float('amount');
 $lessons = v_post_int('lessons');
 $payType = v_post('pay_type', '现金', false);
 $remark = v_post('remark');
+$contractId = v_post_int('contract_id');
 
 if (!v_all([
     v_in($act, ['pay', 'refund']), $studentId > 0, $amount > 0, $lessons > 0,
@@ -38,6 +39,18 @@ if (!$stu) {
     exit;
 }
 
+// 校验关联合同：必须存在、必须属于该学员、必须已签署（待签/作废的合同不能收钱）
+$contract = null;
+if ($contractId > 0) {
+    $stmt = $pdo->prepare("SELECT id,no,student_id,status,amount,total_lesson FROM contract WHERE id=?");
+    $stmt->execute([$contractId]);
+    $contract = $stmt->fetch();
+    if (!$contract || (int)$contract['student_id'] !== $studentId || (int)$contract['status'] < 1 || (int)$contract['status'] > 2) {
+        header('Location: ' . site_url('admin/finance.php?act=' . $act . '&student_id=' . $studentId . '&msg=err'));
+        exit;
+    }
+}
+
 // 退费时校验剩余课时是否足够扣减
 if ($act === 'refund' && (int)$stu['remain_lesson'] < $lessons) {
     header('Location: ' . site_url('admin/finance.php?act=refund&msg=low'));
@@ -51,13 +64,17 @@ $now = date('Y-m-d H:i:s');
 
 $pdo->beginTransaction();
 try {
-    // 写财务记录（7列7占位符）
-    $pdo->prepare("INSERT INTO finance(student_id,amount,type,pay_type,remark,created_by,created_at) VALUES(?,?,?,?,?,?,?)")
-        ->execute([$studentId, $amount, $finType, $payType, $remark, $admin['username'], $now]);
+    // 写财务记录（9列9占位符）：contract_id 让合同页能算出「已收 / 待收」，
+    // lessons 存本次课时数，避免以后靠 lesson_log 的备注文本反推数字。
+    $pdo->prepare("INSERT INTO finance(student_id,amount,type,pay_type,remark,created_by,created_at,contract_id,lessons)
+                   VALUES(?,?,?,?,?,?,?,?,?)")
+        ->execute([$studentId, $amount, $finType, $payType, $remark, $admin['username'], $now, $contractId, $lessons]);
 
     // 写课时流水：触发器会自动同步student.remain_lesson（schedule_id=NULL，共7列6占位符+1NULL）
+    $logRemark = $finType . ' ¥' . number_format($amount,2) . ' ' . $lessons . '课时'
+        . ($contract ? '（合同 ' . $contract['no'] . '）' : '');
     $pdo->prepare("INSERT INTO lesson_log(student_id,schedule_id,change_num,type,remark,created_by,created_at) VALUES(?,NULL,?,?,?,?,?)")
-        ->execute([$studentId, $changeNum, $logType, $finType . ' ¥' . number_format($amount,2) . ' ' . $lessons . '课时', $admin['username'], $now]);
+        ->execute([$studentId, $changeNum, $logType, $logRemark, $admin['username'], $now]);
 
     $pdo->commit();
 } catch (PDOException $e) {
@@ -66,9 +83,16 @@ try {
     exit;
 }
 
-log_operation($finType . '录入', "学员=" . $stu['name'] . " ID={$studentId} 金额={$amount} 课时={$changeNum}");
+log_operation($finType . '录入', "学员=" . $stu['name'] . " ID={$studentId} 金额={$amount} 课时={$changeNum}"
+    . ($contract ? " 合同={$contract['no']}(ID={$contractId})" : " 合同=散单"));
 notice_to_student($studentId, $finType . '已录入',
-    $finType . '金额 ¥' . number_format($amount,2) . '，课时变动 ' . ($changeNum>0?'+':'') . $changeNum . '，请前往「缴费记录」查看。');
+    $finType . '金额 ¥' . number_format($amount,2) . '，课时变动 ' . ($changeNum>0?'+':'') . $changeNum
+    . ($contract ? '（对应合同 ' . $contract['no'] . '）' : '') . '，请前往「缴费记录」查看。', true);
 
+// 回跳：从合同页点进来的，处理完回合同详情，省得再翻一次菜单
+if ($contractId > 0 && $act === 'pay') {
+    header('Location: ' . site_url('admin/contract_view.php?id=' . $contractId . '&msg=paid'));
+    exit;
+}
 header('Location: ' . site_url('admin/finance.php?msg=ok'));
 exit;

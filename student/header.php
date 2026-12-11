@@ -10,6 +10,7 @@ $nav = [
     'scan.php'       => '扫一扫',
     'my_schedule.php'=> '我的课表',
     'my_finance.php' => '缴费记录',
+    'my_contract.php'=> '我的合同',
     'my_notice.php'  => '站内通知',
     'profile.php'    => '个人资料',
 ];
@@ -25,7 +26,10 @@ $unreadCnt = (int)$unread->fetchColumn();
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <title><?= isset($pageTitle) ? xclean($pageTitle) : '学员中心' ?> - <?= xclean($_siteName) ?></title>
-<link rel="stylesheet" href="<?= site_url('static/css/common.css') ?>">
+<link rel="stylesheet" href="<?= asset_url('static/css/common.css') ?>">
+<link rel="icon" href="<?= site_url('static/img/favicon.ico') ?>" sizes="any">
+<link rel="icon" type="image/png" href="<?= site_url('static/img/favicon-32.png') ?>" sizes="32x32">
+<link rel="apple-touch-icon" href="<?= site_url('static/img/apple-touch-icon.png') ?>" sizes="180x180">
 </head>
 <body>
 <div class="topbar">

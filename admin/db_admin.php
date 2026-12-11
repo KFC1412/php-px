@@ -217,6 +217,7 @@ $linkStruct = fn(string $tb) => dbm_url(['act' => 'structure', 'table' => $tb]);
 .dbm-empty { color: #bbb; }
 .dbm-pk { color: #c62828; font-weight: bold; }
 .dbm-note { font-size: 12px; color: #666; }
+.dbm-warn { font-size: 12px; color: #c0392b; }
 .dbm-pager a, .dbm-pager span { display: inline-block; padding: 3px 8px; margin-right: 4px; border: 1px solid #ddd; background: #fff; }
 .dbm-pager span.cur { background: #1565c0; color: #fff; border-color: #1565c0; }
 .dbm-tbl-list a { font-family: Consolas, Monaco, monospace; }
@@ -349,8 +350,8 @@ $linkStruct = fn(string $tb) => dbm_url(['act' => 'structure', 'table' => $tb]);
     <?php $mst = dbm_meta_stats($pdo); ?>
     <div class="dbm-note mt8">
         说明：记录数为实时统计（COUNT(*)）；「有业务规则」表示该表受触发器或业务约束保护。
-        中文备注来源：<strong>db/init.sql 字段注释自动解析</strong>（<?= $mst['f_has'] ?>/<?= $mst['f_total'] ?> 个字段有备注）+
-        <code>admin/db_admin_meta.php</code> 人工补充。表名中文 <?= $mst['tbl_has'] ?>/<?= $mst['tbl_total'] ?>。
+        中文备注来源：<strong>db/init.sql 表/字段注释自动解析</strong>（<?= $mst['f_has'] ?>/<?= $mst['f_total'] ?> 个字段有备注）+
+        <code>admin/db_admin_meta.php</code> 人工补充。表名中文 <?= $mst['tbl_has'] ?>/<?= $mst['tbl_total'] ?><?= $mst['tbl_has'] >= $mst['tbl_total'] ? '（已全部登记）' : '' ?>。
         <?php if ($mst['tbl_has'] < $mst['tbl_total']): ?>
             <br>未登记中文名的表：<?= xclean(implode('、', array_diff($tables, array_keys(array_filter(dbm_meta(), function ($v) { return $v['label'] !== ''; }))))) ?>
         <?php endif; ?>
@@ -1271,79 +1272,16 @@ $pendingTotp = (string)($_SESSION['dbm_totp_pending'] ?? '');
         </form>
     <?php endif; ?>
 
-    <h2 class="mt16" id="mail">异常告警邮件</h2>
-    <?php $mcfg = dbm_mail_config(); $acfg = dbm_alert_config(); ?>
+    <h2 class="mt16" id="mail">邮件通知（已独立成页）</h2>
     <div class="msg info">
-        发生安全事件时自动发邮件提醒。项目本身不带邮件服务，需要你提供一个邮箱的
-        <strong>SMTP 授权码</strong>（<u>不是</u>邮箱登录密码）——多数邮箱在「设置 → 账户 → SMTP/IMAP 服务」里生成。
-        <br>没配也能用，只是不会发信；配置保存在 <code>web_setting</code>，密码字段不会回显。
+        发信通道（SMTP Hub 接口 + 本地 SMTP 容灾）、业务通知开关、发信日志已移到独立页面维护，
+        避免和数据库安全设置混在一起：
+        <a class="btn small" href="<?= site_url('admin/mail.php') ?>">打开「邮件通知」</a>
+        <br>本页只保留与数据库本身相关的安全设置（动态口令、信任设备、告警触发条件等）。
     </div>
 
-    <form method="post" action="<?= site_url('admin/db_admin_sec_do.php') ?>" autocomplete="off">
-        <?= csrf_field() ?>
-        <input type="hidden" name="act" value="mail_save">
-        <div class="form-row">
-            <label>启用</label>
-            <div class="ctrl">
-                <label class="dbm-ck2"><input type="checkbox" name="enabled" value="1" <?= !empty($mcfg['enabled']) ? 'checked' : '' ?>> 启用邮件告警</label>
-            </div>
-        </div>
-        <div class="form-row">
-            <label>SMTP 服务器</label>
-            <div class="ctrl">
-                <input type="text" name="host" value="<?= xclean((string)$mcfg['host']) ?>" placeholder="smtp.qq.com / smtp.163.com / smtp.exmail.qq.com">
-            </div>
-        </div>
-        <div class="form-row">
-            <label>端口 / 加密</label>
-            <div class="ctrl">
-                <input type="text" name="port" value="<?= (int)$mcfg['port'] ?>" style="width:90px" placeholder="465">
-                <select name="secure" style="width:auto;display:inline-block">
-                    <?php foreach (['ssl' => 'SSL（常用，465）', 'tls' => 'STARTTLS（587）', 'none' => '不加密（不推荐）'] as $sv => $sl): ?>
-                        <option value="<?= $sv ?>" <?= (string)$mcfg['secure'] === $sv ? 'selected' : '' ?>><?= xclean($sl) ?></option>
-                    <?php endforeach; ?>
-                </select>
-            </div>
-        </div>
-        <div class="form-row">
-            <label>账号</label>
-            <div class="ctrl">
-                <input type="text" name="user" value="<?= xclean((string)$mcfg['user']) ?>" placeholder="完整邮箱地址">
-            </div>
-        </div>
-        <div class="form-row">
-            <label>授权码 / 密码</label>
-            <div class="ctrl">
-                <input type="password" name="pass" maxlength="128"
-                       placeholder="<?= (string)$mcfg['pass'] !== '' ? '（已保存，留空表示不修改）' : '邮箱 SMTP 授权码' ?>">
-            </div>
-        </div>
-        <div class="form-row">
-            <label>发件人</label>
-            <div class="ctrl">
-                <input type="text" name="from" value="<?= xclean((string)$mcfg['from']) ?>" placeholder="留空则使用上面的账号">
-            </div>
-        </div>
-        <div class="form-row">
-            <label>告警接收邮箱</label>
-            <div class="ctrl">
-                <input type="text" name="to" value="<?= xclean((string)$mcfg['to']) ?>" placeholder="留空则发给上面的账号">
-            </div>
-        </div>
-        <div class="form-row">
-            <label></label>
-            <div class="ctrl"><button type="submit" class="small">保存 SMTP 配置</button></div>
-        </div>
-    </form>
-
-    <form method="post" action="<?= site_url('admin/db_admin_sec_do.php') ?>">
-        <?= csrf_field() ?>
-        <input type="hidden" name="act" value="mail_test">
-        <button type="submit" class="small gray">发送测试邮件</button>
-        <span class="dbm-note">保存配置后再点，可直接看到 SMTP 的实际报错（例如授权码错误、端口被墙）。</span>
-    </form>
-
     <h2 class="mt16">告警触发条件</h2>
+    <?php $acfg = dbm_alert_config(); ?>
     <form method="post" action="<?= site_url('admin/db_admin_sec_do.php') ?>">
         <?= csrf_field() ?>
         <input type="hidden" name="act" value="alert_save">

@@ -18,6 +18,8 @@ if ($act === 'info') {
     $gRaw     = v_post('gender', '', false);
     $birthday = trim(v_post('birthday', '', false));
     $level    = trim(v_post('level', '', false));
+    // 邮箱：本人可自助填写/修改（用于接收合同、课时、排课通知）；空=不接收
+    $email    = email_norm(v_post('email', '', false));
 
     // 只要传了就必须合法（性别不在白名单、出生日期是未来/不存在的日子、级别超长 → 一律拒绝）
     $ok = ($gRaw === '' || v_in($gRaw, ['0', '1', '2']))
@@ -27,15 +29,20 @@ if ($act === 'info') {
         header('Location: ' . site_url('student/profile.php?msg=infoerr'));
         exit;
     }
+    if (!email_ok($email)) {
+        header('Location: ' . site_url('student/profile.php?msg=infoemail'));
+        exit;
+    }
     $gender = $gRaw === '' ? GENDER_UNKNOWN : (int)$gRaw;
 
     $pdo = db();
-    $pdo->prepare("UPDATE student SET gender=?, birthday=?, level=?, updated_at=? WHERE id=?")
-        ->execute([$gender, $birthday, $level, date('Y-m-d H:i:s'), $stu['id']]);
+    $pdo->prepare("UPDATE student SET gender=?, birthday=?, level=?, email=?, updated_at=? WHERE id=?")
+        ->execute([$gender, $birthday, $level, $email, date('Y-m-d H:i:s'), $stu['id']]);
     log_operation('学员修改资料', '学员ID=' . $stu['id'] . ' 姓名=' . $stu['name']
         . ' 性别=' . gender_text($gender)
         . ' 出生日期=' . ($birthday === '' ? '未填' : $birthday)
-        . ' 级别=' . ($level === '' ? '未填' : $level));
+        . ' 级别=' . ($level === '' ? '未填' : $level)
+        . ' 邮箱=' . ($email === '' ? '未填' : $email));
     header('Location: ' . site_url('student/profile.php?msg=infook'));
     exit;
 }

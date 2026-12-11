@@ -1,4 +1,4 @@
-﻿<?php
+<?php
 // 管理员学员管理 - 列表筛选+开通账号+档案页+重置密码+批量操作
 require_once __DIR__ . '/header.php';
 $pdo = db();
@@ -67,12 +67,25 @@ if ($act === 'view' && (int)($_GET['id'] ?? 0) > 0) {
             <tr><th>性别</th><td><?= gender_html($stu['gender']) ?>
                     <a href="<?= site_url('admin/student.php?gender=' . (int)$stu['gender']) ?>" title="列出全部「<?= xclean(gender_text((int)$stu['gender'])) ?>」的学员" style="font-size:12px;margin-left:6px">看同性别学员 ›</a></td>
                 <th>出生日期</th><td><?= xclean(birthday_age_text($stu['birthday'])) ?>
+                    <?php if (student_is_minor($stu)): ?><span class="badge orange" title="未满18周岁（或生日未填），合同需监护人代签">未成年</span><?php endif; ?>
                     <span style="color:#999;font-size:12px">（年龄按出生日期自动计算，不单独存档）</span></td></tr>
+            <tr><th>监护人</th><td colspan="3"><?php $gTx = guardian_text($stu); ?>
+                    <?php if ($gTx !== ''): ?><?= xclean($gTx) ?>
+                    <?php elseif (student_is_minor($stu)): ?><span style="color:#e65100">未登记</span>
+                        <span style="color:#999;font-size:12px">（未成年学员签署合同时必须填写，否则合同无法发起）</span>
+                    <?php else: ?><span style="color:#999">—（已成年，无需监护人）</span><?php endif; ?>
+                    <a href="<?= site_url('admin/student.php?act=edit&id=' . $sid) ?>" style="font-size:12px;margin-left:8px">编辑 ›</a></td></tr>
             <tr><th>级别</th><td><?= level_html($stu['level']) ?>
                     <?php if (trim((string)$stu['level']) !== ''): ?><a href="<?= site_url('admin/student.php?level=' . urlencode(trim((string)$stu['level']))) ?>" title="列出全部级别为「<?= xclean(trim((string)$stu['level'])) ?>」的学员" style="font-size:12px;margin-left:6px">看同级别学员 ›</a><?php endif; ?></td>
                 <th>账号状态</th><td><?= $stu['status']==1?'<span class="badge green">启用</span>':'<span class="badge red">禁用</span>' ?></td></tr>
             <tr><th>注册时间</th><td><?= xclean($stu['created_at']) ?></td>
                 <th>更新时间</th><td><?= xclean($stu['updated_at']) ?></td></tr>
+            <tr><th>电子邮箱</th><td colspan="3">
+                    <?php if (trim((string)$stu['email']) !== ''): ?><?= xclean($stu['email']) ?>
+                        <span class="badge <?= mail_notify_on() ? 'green' : 'gray' ?>" title="后台「安全设置 → 发信通道」里的通知邮件开关"><?= mail_notify_on() ? '会收到通知邮件' : '通知邮件已关闭' ?></span>
+                    <?php else: ?><span style="color:#999">未登记（不发通知邮件）</span><?php endif; ?>
+                    <a href="<?= site_url('admin/student.php?act=edit&id=' . $sid) ?>" style="font-size:12px;margin-left:8px">编辑 ›</a>
+                </td></tr>
             <tr><th>剩余课时</th><td class="<?= (int)$stu['remain_lesson']<=5?'hl-red':'hl-green' ?>" style="font-size:18px;font-weight:bold"><?= (int)$stu['remain_lesson'] ?> <?= (int)$stu['remain_lesson']<=5?'<span style="font-size:12px;color:#c62828">[课时预警]</span>':'' ?></td>
                 <th></th><td></td></tr>
         </table>
@@ -224,7 +237,9 @@ if ($act === 'edit' && (int)($_GET['id'] ?? 0) > 0) {
                 <label>手机号</label>
                 <div class="ctrl"><input type="tel" name="phone" id="phone" value="<?= xclean($stu['phone']) ?>" maxlength="11" required placeholder="11位手机号"></div>
             </div>
+<?= email_field_html($stu) ?>
 <?= profile_fields_html($stu) ?>
+<?= guardian_fields_html($stu) ?>
             <div class="form-row">
                 <label>账号状态</label>
                 <div class="ctrl"><select name="status">
@@ -269,12 +284,14 @@ if ($act === 'add') {
                 <label>手机号</label>
                 <div class="ctrl"><input type="tel" name="phone" id="phone" maxlength="11" required placeholder="11位手机号"></div>
             </div>
+<?= email_field_html([]) ?>
             <div class="form-row">
                 <label>初始密码</label>
                 <div class="ctrl"><input type="text" name="password" id="password" maxlength="20" value="123456" required>
                 <div style="color:#999;font-size:12px">默认123456，请提示学员登录后修改</div></div>
             </div>
 <?= profile_fields_html([]) ?>
+<?= guardian_fields_html([]) ?>
             <div class="form-row">
                 <label></label>
                 <div class="ctrl"><button type="submit">开通</button>
@@ -319,7 +336,13 @@ if ($lowFilter === '1') { $sql .= " AND remain_lesson<=5"; }
 if ($monthFilter !== '') { $sql .= " AND strftime('%Y-%m', created_at)=?"; $params[] = $monthFilter; }
 if ($genderFilter !== '') { $sql .= " AND gender=?"; $params[] = (int)$genderFilter; }
 if ($levelFilter !== '') { $sql .= " AND level LIKE ?"; $params[] = '%' . $levelFilter . '%'; }
-$sql .= " ORDER BY id DESC";
+// 分页：先按同一套 WHERE 数总数，再取当页（学员多了以后全量 fetchAll 会明显拖慢首屏）
+$countSql = preg_replace('/^SELECT \* FROM student/', 'SELECT COUNT(*) FROM student', $sql);
+$cnt = $pdo->prepare($countSql);
+$cnt->execute($params);
+$stuTotal = (int)$cnt->fetchColumn();
+list($stuPage, $stuPer, $stuOffset) = page_ctx(20);
+$sql .= " ORDER BY id DESC LIMIT " . (int)$stuPer . " OFFSET " . (int)$stuOffset;
 $stmt = $pdo->prepare($sql);
 $stmt->execute($params);
 $list = $stmt->fetchAll();
@@ -353,7 +376,7 @@ $stuFilterUrl = function (array $over) use ($stuQ): string {
     </div>
     <?php if ($stuHasFilter): ?>
         <div class="rel">
-            <b>当前筛选：</b><?= xclean(implode(' / ', $stuTips)) ?>（共 <?= count($list) ?> 人）
+            <b>当前筛选：</b><?= xclean(implode(' / ', $stuTips)) ?>（共 <?= $stuTotal ?> 人）
             <a href="<?= site_url('admin/student.php') ?>">清除筛选</a>
         </div>
     <?php endif; ?>
@@ -381,18 +404,28 @@ $stuFilterUrl = function (array $over) use ($stuQ): string {
         <div class="table-wrap"><table class="grid">
             <tr>
                 <th style="width:30px"><input type="checkbox" onclick="toggleAll(this)"></th>
-                <th>ID</th><th>姓名</th><th>性别</th><th>年龄</th><th>手机号</th><th>级别</th><th>剩余课时</th><th>状态</th><th>注册时间</th><th>操作</th>
+                <th>ID</th><th>姓名</th><th>性别</th><th>年龄</th><th>手机号</th><th>邮箱</th><th>监护人</th><th>级别</th><th>剩余课时</th><th>状态</th><th>注册时间</th><th>操作</th>
             </tr>
             <?php if (!$list): ?>
-                <tr><td colspan="11" style="color:#999;text-align:center">暂无学员</td></tr>
+                <tr><td colspan="13" style="color:#999;text-align:center">暂无学员</td></tr>
             <?php else: foreach ($list as $s): ?>
                 <tr class="<?= (int)$s['remain_lesson']<=5?'hl-yellow':'' ?>">
                     <td><input type="checkbox" name="ids[]" value="<?= (int)$s['id'] ?>"></td>
                     <td><?= (int)$s['id'] ?></td>
                     <td><a href="<?= site_url('admin/student.php?act=view&id=' . $s['id']) ?>"><?= xclean($s['name']) ?></a></td>
                     <td><?php $gf = (string)(int)$s['gender']; ?><a href="<?= $stuFilterUrl(['gender' => $genderFilter === $gf ? null : $gf]) ?>" title="按此性别筛选（再点一次取消）" style="text-decoration:none"><?= gender_html($s['gender']) ?></a></td>
-                    <td><?= $s['birthday'] === '' ? '<span style="color:#999">—</span>' : '<a href="' . site_url('admin/student.php?act=view&id=' . $s['id']) . '" title="出生日期 ' . xclean($s['birthday']) . '，点击查看档案">' . xclean(age_text($s['birthday'])) . '</a>' ?></td>
+                    <td><?= $s['birthday'] === '' ? '<span style="color:#999">—</span>' : '<a href="' . site_url('admin/student.php?act=view&id=' . $s['id']) . '" title="出生日期 ' . xclean($s['birthday']) . '，点击查看档案">' . xclean(age_text($s['birthday'])) . '</a>' ?><?php if (student_is_minor($s)): ?> <span class="badge orange" title="未满18周岁（或生日未填），合同需监护人代签">未成年</span><?php endif; ?></td>
                     <td><?= xclean($s['phone']) ?></td>
+                    <td><?php $em = trim((string)($s['email'] ?? '')); ?><?= $em === '' ? '<span style="color:#999" title="未登记邮箱，不会收到通知邮件">—</span>' : xclean($em) ?></td>
+                    <td><?php $gTx = guardian_text($s); ?><?php if ($gTx !== '' && !student_is_minor($s)): ?>
+                        <?= xclean($gTx) ?> <span class="badge gray" title="学员已成年，监护人信息可归档清理">已成年</span>
+                        <a class="btn small gray" href="<?= site_url('admin/student_do.php?act=archive_guardian&id=' . $s['id'] . '&csrf_token=' . csrf_token()) ?>"
+                           onclick="return confirm('该学员已成年，确认归档并清空监护人信息？（会记录操作日志，历史合同里的监护人信息不受影响）')" title="成年后清空档案里的监护人字段，避免后续合同误用">归档监护人</a>
+                    <?php elseif ($gTx !== ''): ?>
+                        <a href="<?= site_url('admin/student.php?act=edit&id=' . $s['id']) ?>" title="点击编辑监护人信息"><?= xclean($gTx) ?></a>
+                    <?php elseif (student_is_minor($s)): ?>
+                        <a href="<?= site_url('admin/student.php?act=edit&id=' . $s['id']) ?>" style="color:#e65100" title="未成年学员建议登记监护人，签合同时会自动带出">待补登记</a>
+                    <?php else: ?><span style="color:#999">—</span><?php endif; ?></td>
                     <td><?php $lv = trim((string)$s['level']); ?><?php if ($lv !== ''): ?><a href="<?= $stuFilterUrl(['level' => $levelFilter === $lv ? null : $lv]) ?>" title="按此级别筛选（再点一次取消）"><?= level_html($s['level']) ?></a><?php else: ?><?= level_html($s['level']) ?><?php endif; ?></td>
                     <td class="<?= (int)$s['remain_lesson']<=5?'hl-red':'hl-green' ?>"><a href="<?= site_url('admin/lesson_log.php?student_id=' . $s['id']) ?>" title="查看该学员的课时流水"><?= (int)$s['remain_lesson'] ?></a></td>
                     <td><?= $s['status']==1?'<span class="badge green">启用</span>':'<span class="badge gray">禁用</span>' ?></td>
@@ -409,6 +442,7 @@ $stuFilterUrl = function (array $over) use ($stuQ): string {
                 </tr>
             <?php endforeach; endif; ?>
         </table></div>
+        <?= pager_html($stuTotal, $stuPer, $stuPage) ?>
         <div class="btnbar">
             批量操作：
             <button type="submit" name="op" value="enable" class="small">批量启用</button>

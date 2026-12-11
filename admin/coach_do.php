@@ -49,6 +49,8 @@ $status = v_post_int('status', 1);
 $hourRate = round(v_post_float('hour_rate'), 2);   // 课时费单价（元/课时）
 $oldAvatar = v_post('old_avatar', '', false);
 $loginPwd  = v_post('login_pwd');   // 教练登录密码（可选）
+// 电子邮箱：空=不接收通知邮件；非空必须合法
+$email     = email_norm(v_post('email', '', false));
 
 // 档案字段（性别/出生日期/级别/任职类型）
 // ⚠️ 取值规则与 admin/student_do.php 一致：**整块缺失按「未设置/留空」处理**
@@ -63,6 +65,12 @@ $profileOk = ($gRaw === '' || v_in($gRaw, ['0', '1', '2']))
           && mb_strlen($level, 'UTF-8') <= LEVEL_MAX_LEN;
 $gender   = $gRaw === '' ? GENDER_UNKNOWN : (int)$gRaw;
 $jobType  = $jRaw === '' ? JOB_UNSET     : (int)$jRaw;
+
+// 邮箱单独判，给一条明确的提示（混进 err 里看不出是邮箱写错了）
+if (!email_ok($email)) {
+    header('Location: ' . site_url('admin/coach.php?act=' . ($id>0?'edit':'add') . '&id=' . $id . '&msg=emailbad'));
+    exit;
+}
 
 // 后端校验（规则见 lib/validator.php）
 if (!v_all([
@@ -125,12 +133,12 @@ try {
                 exit;
             }
             $hash = password_hash($loginPwd, PASSWORD_DEFAULT);
-            $stmt = $pdo->prepare("UPDATE coach SET name=?, avatar=?, intro=?, skill=?, phone=?, status=?, hour_rate=?, gender=?, birthday=?, level=?, job_type=?, password=?, updated_at=? WHERE id=?");
-            $stmt->execute([$name, $avatar, $intro, $skill, $phone, $status, $hourRate, $gender, $birthday, $level, $jobType, $hash, $now, $id]);
+            $stmt = $pdo->prepare("UPDATE coach SET name=?, avatar=?, intro=?, skill=?, phone=?, email=?, status=?, hour_rate=?, gender=?, birthday=?, level=?, job_type=?, password=?, updated_at=? WHERE id=?");
+            $stmt->execute([$name, $avatar, $intro, $skill, $phone, $email, $status, $hourRate, $gender, $birthday, $level, $jobType, $hash, $now, $id]);
             log_operation('教练编辑(含改密)', '教练ID=' . $id . ' ' . $name);
         } else {
-            $stmt = $pdo->prepare("UPDATE coach SET name=?, avatar=?, intro=?, skill=?, phone=?, status=?, hour_rate=?, gender=?, birthday=?, level=?, job_type=?, updated_at=? WHERE id=?");
-            $stmt->execute([$name, $avatar, $intro, $skill, $phone, $status, $hourRate, $gender, $birthday, $level, $jobType, $now, $id]);
+            $stmt = $pdo->prepare("UPDATE coach SET name=?, avatar=?, intro=?, skill=?, phone=?, email=?, status=?, hour_rate=?, gender=?, birthday=?, level=?, job_type=?, updated_at=? WHERE id=?");
+            $stmt->execute([$name, $avatar, $intro, $skill, $phone, $email, $status, $hourRate, $gender, $birthday, $level, $jobType, $now, $id]);
             log_operation('教练编辑', '教练ID=' . $id . ' ' . $name);
         }
     } else {
@@ -154,9 +162,9 @@ try {
             exit;
         }
         $hash = password_hash($loginPwd, PASSWORD_DEFAULT);
-        $stmt = $pdo->prepare("INSERT INTO coach(name,avatar,intro,skill,phone,password,status,hour_rate,gender,birthday,level,job_type,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
-        $stmt->execute([$name, $avatar, $intro, $skill, $phone, $hash, $status, $hourRate, $gender, $birthday, $level, $jobType, $now, $now]);
-        log_operation('教练新增', '教练 ' . $name . ' ID=' . $pdo->lastInsertId());
+        $stmt = $pdo->prepare("INSERT INTO coach(name,avatar,intro,skill,phone,email,password,status,hour_rate,gender,birthday,level,job_type,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+        $stmt->execute([$name, $avatar, $intro, $skill, $phone, $email, $hash, $status, $hourRate, $gender, $birthday, $level, $jobType, $now, $now]);
+        log_operation('教练新增', '教练 ' . $name . ' ID=' . $pdo->lastInsertId() . ($email !== '' ? ' 邮箱=' . $email : ''));
     }
     header('Location: ' . site_url('admin/coach.php?msg=ok'));
 } catch (PDOException $e) {

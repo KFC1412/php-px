@@ -24,7 +24,9 @@ date_default_timezone_set('Asia/Shanghai');
 // 生产环境屏蔽PHP错误详情，仅记录日志
 ini_set('display_errors', '0');
 ini_set('log_errors', '1');
-ini_set('error_log', __DIR__ . '/db/php_error.log');
+// PHP 运行错误日志也归到 logs/（与发信、定时任务日志同目录，便于一处排查）
+if (!is_dir(__DIR__ . '/logs')) @mkdir(__DIR__ . '/logs', 0775, true);
+ini_set('error_log', __DIR__ . '/logs/php_error.log');
 error_reporting(E_ALL);
 
 // 关闭页面缓存（防止后退看到已登出页面）
@@ -91,6 +93,13 @@ require_once __DIR__ . '/lib/error.php';
 // ⚠️ 必须排在 validator 之后：年龄计算依赖 v_date()。同样放在这里供三端共用。
 require_once __DIR__ . '/lib/profile.php';
 
+// 通用分页（page_ctx / pager_html）：后台列表页共用，放在这里三端都能直接调。
+require_once __DIR__ . '/lib/paginate.php';
+
+// 统一发信层（SMTP Hub API 优先，本地 SMTP 容灾兜底）。
+// 供后台告警邮件与后续通知类功能共用，零第三方依赖。
+require_once __DIR__ . '/lib/mail.php';
+
 // PDO连接SQLite，开启异常模式与外键约束
 function db() {
     // 连接缓存放在 $GLOBALS（而非 static）：备份还原需要先用 db_release() 显式关闭旧连接，
@@ -126,10 +135,13 @@ function db() {
             // coach 的三列都是「后来才有」的：password/updated_at 让教练能登录（老库没有），
             // hour_rate 是课酬结算用的课时费单价。老库缺任意一列都算「需要自修复」。
             // student/coach 的 gender/birthday/level（教练另有 job_type）同样是后加的档案字段。
-            'users' => [], 'student' => ['gender', 'birthday', 'level'],
-            'coach' => ['password', 'updated_at', 'hour_rate', 'gender', 'birthday', 'level', 'job_type'],
+            'users' => [], 'student' => ['gender', 'birthday', 'level', 'guardian_name', 'guardian_relation', 'guardian_phone', 'email'],
+            'coach' => ['password', 'updated_at', 'hour_rate', 'gender', 'birthday', 'level', 'job_type', 'email'],
             'court' => [], 'course' => [],
-            'schedule' => ['student_ids', 'coach_ids', 'template_id', 'sign_mode', 'direct_sign'], 'lesson_log' => [], 'finance' => [],
+            'schedule' => ['student_ids', 'coach_ids', 'template_id', 'sign_mode', 'direct_sign'],
+            // finance 的两列是「合同↔缴费」联动新增的：contract_id 归属合同、lessons 记本次课时数。
+            // 不列入自检，老库会一直缺列，缴费写入直接报 "no such column"。
+            'lesson_log' => [], 'finance' => ['contract_id', 'lessons'],
             'leave_apply' => ['audit_status', 'audit_by', 'audit_time'], 'notice_user' => [], 'operation_log' => [],
             'web_content' => ['image', 'link_url'], 'web_file' => ['sort'],
             'trial_book' => [], 'web_setting' => [], 'message' => [],
@@ -139,6 +151,15 @@ function db() {
             //    一旦缺失，任何一次业务写入都会因触发器求值失败而报错回滚。
             'sync_meta' => [], 'sync_log' => [], 'sync_conflict' => [], 'sync_queue' => [],
             'sync_suppress' => [],
+            // 合同签约（2026-12-10 新增）：合同模板 + 合同记录。
+            // 两表都不进 lib/sync.php 的逐行同步清单（含签名与个人信息，只留本地）。
+            'contract_template' => [],
+            // 2026-12-11：未成年人合同新增「是否需监护人代签 + 监护人姓名/关系/电话」四列，
+            // 老库缺列时靠这里的列自检触发 ensure_schema 补列（CREATE TABLE IF NOT EXISTS 不会补列）。
+            'contract' => ['is_minor', 'guardian_name', 'guardian_relation', 'guardian_phone',
+                          'content_hash', 'sign_ua', 'sign_snapshot'],
+            // 登录防护（账号维度失败计数，落库防止清 Cookie 绕过）
+            'login_guard' => [],
         ];
         $tbls = $pdo->query("SELECT name FROM sqlite_master WHERE type='table'")->fetchAll(PDO::FETCH_COLUMN);
         $needFix = (bool)array_diff(array_keys($need), $tbls);
@@ -327,7 +348,8 @@ END;";
  * 这里刻意不带备注，保持紧凑。
  *
  * 关键表 / 索引 / 触发器：
- *   表 18 张（users…attendance）｜索引 29 个（含唯一约束 idx_settle_uniq、idx_att_uniq）｜触发器 4 个（remain_lesson 回算）
+ *   表 20 张（users…attendance，另含 2026-12-10 新增的 contract_template / contract）｜
+ *   索引 31 个（含唯一约束 idx_settle_uniq、idx_att_uniq、contract.no / contract.token）｜触发器 4 个（remain_lesson 回算）
  *   ＋ 实时同步的 sync_queue 表与 48 个变更捕获触发器（由 sync_queue_ddl() 生成）
  */
 function schema_core_ddl(): array {
@@ -344,12 +366,16 @@ function schema_core_ddl(): array {
             id            INTEGER PRIMARY KEY AUTOINCREMENT,
             name          TEXT    NOT NULL,
             phone         TEXT    NOT NULL UNIQUE,
+            email         TEXT    NOT NULL DEFAULT '',
             password      TEXT    NOT NULL,
             remain_lesson INTEGER NOT NULL DEFAULT 0,
             status        INTEGER NOT NULL DEFAULT 1,
             gender        INTEGER NOT NULL DEFAULT 0,
             birthday      TEXT    NOT NULL DEFAULT '',
             level         TEXT    NOT NULL DEFAULT '',
+            guardian_name     TEXT NOT NULL DEFAULT '',
+            guardian_relation TEXT NOT NULL DEFAULT '',
+            guardian_phone    TEXT NOT NULL DEFAULT '',
             created_at    TEXT    NOT NULL,
             updated_at    TEXT    NOT NULL
         )",
@@ -360,6 +386,7 @@ function schema_core_ddl(): array {
             intro       TEXT    NOT NULL DEFAULT '',
             skill       TEXT    NOT NULL DEFAULT '',
             phone       TEXT    NOT NULL DEFAULT '',
+            email       TEXT    NOT NULL DEFAULT '',
             password    TEXT    NOT NULL DEFAULT '',
             hour_rate   REAL    NOT NULL DEFAULT 0,
             status       INTEGER NOT NULL DEFAULT 1,
@@ -675,6 +702,67 @@ AFTER UPDATE OF name, phone, password, status ON student
 BEGIN
     UPDATE student SET updated_at = datetime('now', '+8 hours') WHERE id = OLD.id;
 END;",
+        // ---- 合同签约（2026-12-10 新增）----
+        // 与 db/init.sql 第 21、22 节严格一一对应：漏一句就会让新部署的库缺表/缺索引。
+        "CREATE TABLE IF NOT EXISTS contract_template (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            name       TEXT    NOT NULL,
+            version    TEXT    NOT NULL DEFAULT 'v1',
+            content    TEXT    NOT NULL,
+            status     INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT    NOT NULL,
+            updated_at TEXT    NOT NULL DEFAULT ''
+        )",
+        "CREATE TABLE IF NOT EXISTS contract (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            no            TEXT    NOT NULL UNIQUE,
+            student_id    INTEGER NOT NULL,
+            template_id   INTEGER NOT NULL DEFAULT 0,
+            title         TEXT    NOT NULL,
+            content       TEXT    NOT NULL,
+            amount        REAL    NOT NULL DEFAULT 0,
+            total_lesson  INTEGER NOT NULL DEFAULT 0,
+            unit_price    REAL    NOT NULL DEFAULT 0,
+            status        INTEGER NOT NULL DEFAULT 0,
+            is_minor      INTEGER NOT NULL DEFAULT 0,
+            guardian_name     TEXT NOT NULL DEFAULT '',
+            guardian_relation TEXT NOT NULL DEFAULT '',
+            guardian_phone    TEXT NOT NULL DEFAULT '',
+            token         TEXT    NOT NULL UNIQUE,
+            expire_at     TEXT    NOT NULL DEFAULT '',
+            sign_name     TEXT    NOT NULL DEFAULT '',
+            sign_image    TEXT    NOT NULL DEFAULT '',
+            sign_ip       TEXT    NOT NULL DEFAULT '',
+            sign_time     TEXT    NOT NULL DEFAULT '',
+            -- 签署存证加强：正文冻结哈希（sha256）、签署设备 UA、签署后生成的快照文件
+            content_hash  TEXT    NOT NULL DEFAULT '',
+            sign_ua       TEXT    NOT NULL DEFAULT '',
+            sign_snapshot TEXT    NOT NULL DEFAULT '',
+            confirm_by    TEXT    NOT NULL DEFAULT '',
+            confirm_time  TEXT    NOT NULL DEFAULT '',
+            void_reason   TEXT    NOT NULL DEFAULT '',
+            remark        TEXT    NOT NULL DEFAULT '',
+            created_by    TEXT    NOT NULL DEFAULT '',
+            created_at    TEXT    NOT NULL,
+            updated_at    TEXT    NOT NULL,
+            FOREIGN KEY (student_id) REFERENCES student(id)
+        )",
+        "CREATE INDEX IF NOT EXISTS idx_contract_student ON contract(student_id)",
+        "CREATE INDEX IF NOT EXISTS idx_contract_status  ON contract(status)",
+        // 合同 ↔ 缴费：finance.contract_id 让合同能算出「已收 / 待收」，退费也挂在原合同上
+        "CREATE INDEX IF NOT EXISTS idx_contract_stu_status ON contract(student_id, status)",
+        "CREATE INDEX IF NOT EXISTS idx_finance_contract ON finance(contract_id)",
+        "CREATE INDEX IF NOT EXISTS idx_notice_stu_read ON notice_user(student_id, is_read)",
+        "CREATE INDEX IF NOT EXISTS idx_log_created ON lesson_log(created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_finance_created ON finance(created_at)",
+        "CREATE TABLE IF NOT EXISTS login_guard (
+            scope      TEXT    NOT NULL,
+            account    TEXT    NOT NULL,
+            fail_count INTEGER NOT NULL DEFAULT 0,
+            first_at   INTEGER NOT NULL DEFAULT 0,
+            lock_until INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (scope, account)
+        )",
     ], sync_queue_ddl());
 }
 
@@ -729,6 +817,14 @@ function ensure_schema(PDO $pdo): void {
         'gender'   => "INTEGER NOT NULL DEFAULT 0",   // 0未设置 1男 2女
         'birthday' => "TEXT NOT NULL DEFAULT ''",     // 出生日期 YYYY-MM-DD
         'level'    => "TEXT NOT NULL DEFAULT ''",     // 级别（自由文本）
+        // 监护人（法定代理人）：只给未成年学员存，成年学员一律留空。
+        // 合同发起时若未单独填写，会自动从这里带出（见 admin/contract_edit.php）。
+        'guardian_name'     => "TEXT NOT NULL DEFAULT ''",
+        'guardian_relation' => "TEXT NOT NULL DEFAULT ''",
+        'guardian_phone'    => "TEXT NOT NULL DEFAULT ''",
+        // 电子邮箱：只用于系统通知（合同/课时/排课等），可留空表示不接收邮件。
+        // 不做唯一约束——一家人共用邮箱是常态，强制唯一反而让人填不进去。
+        'email'             => "TEXT NOT NULL DEFAULT ''",
     ]);
     $addCol('coach', [
         'gender'   => "INTEGER NOT NULL DEFAULT 0",   // 0未设置 1男 2女
@@ -737,6 +833,8 @@ function ensure_schema(PDO $pdo): void {
         // 任职类型：0未设置 1专职 2兼职。⚠️ 老教练一律落「未设置」而不是「专职」——
         // 默认成专职等于替用户瞎填了一个他不一定是的事实，列表上还看不出是"默认值"。
         'job_type' => "INTEGER NOT NULL DEFAULT 0",
+        // 电子邮箱：排课变更 / 月度结算等通知用，可留空
+        'email'    => "TEXT NOT NULL DEFAULT ''",
     ]);
     // 请假审核三项（老库的 leave_apply 只有申请信息，没有审核结果字段）
     $addCol('leave_apply', [
@@ -756,6 +854,27 @@ function ensure_schema(PDO $pdo): void {
         'sort' => "INTEGER NOT NULL DEFAULT 0",
     ]);
 
+    // 合同表：未成年人签约需监护人（法定代理人）信息。
+    // is_minor=1 时签署页要求填写监护人姓名/关系/电话，正文里也会多出一条「未成年人特别约定」。
+    $addCol('contract', [
+        'is_minor'          => "INTEGER NOT NULL DEFAULT 0",
+        'guardian_name'     => "TEXT NOT NULL DEFAULT ''",
+        'guardian_relation' => "TEXT NOT NULL DEFAULT ''",
+        'guardian_phone'    => "TEXT NOT NULL DEFAULT ''",
+        // 签署存证三件套：发起/签署时正文的 sha256、签署设备 UA、签署后 HTML 快照文件名
+        'content_hash'      => "TEXT NOT NULL DEFAULT ''",
+        'sign_ua'           => "TEXT NOT NULL DEFAULT ''",
+        'sign_snapshot'     => "TEXT NOT NULL DEFAULT ''",
+    ]);
+
+    // 缴费表：与合同挂钩（contract_id=0 表示散单缴费，不归属任何合同）。
+    // lessons 存本次购买/退还的课时数，合同页据此算「已缴课时 vs 合同课时」，
+    // 不用再去 lesson_log 的备注文本里猜数字。
+    $addCol('finance', [
+        'contract_id' => "INTEGER NOT NULL DEFAULT 0",
+        'lessons'     => "INTEGER NOT NULL DEFAULT 0",
+    ]);
+
     // ---------- 3) 完整 DDL 自愈（不依赖 db/init.sql 是否为最新版本） ----------
     // schema_core_ddl() 是 schema 的 PHP 版真源：表 + 索引 + 触发器一次补齐。
     foreach (schema_core_ddl() as $stmt) {
@@ -764,7 +883,7 @@ function ensure_schema(PDO $pdo): void {
 
     // ---------- 4) 自愈后仍然缺关键表时，写一条明确日志（避免再次变成"页面莫名白屏"） ----------
     try {
-        $must = ['coach_settle' => '课酬结算页', 'schedule_template' => '排课模板页', 'attendance' => '扫码/点名考勤'];
+        $must = ['coach_settle' => '课酬结算页', 'schedule_template' => '排课模板页', 'attendance' => '扫码/点名考勤', 'contract' => '合同签约页'];
         $have = $pdo->query("SELECT name FROM sqlite_master WHERE type='table'")->fetchAll(PDO::FETCH_COLUMN);
         $miss = [];
         foreach ($must as $t => $where) { if (!in_array($t, $have, true)) $miss[] = "{$t}（{$where}）"; }
@@ -1133,6 +1252,17 @@ function site_url($path = '') {
     $scheme = req_is_https() ? 'https' : 'http';
     $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
     return $scheme . '://' . $host . $base . '/' . ltrim($path, '/');
+}
+
+// 静态资源地址 + 文件修改时间戳（?v=）
+// 用途：改了 CSS/JS 后浏览器一定会重新拉取，不必让用户手动 Ctrl+F5 才看到新样式
+// （曾出现「样式已修好、页面上还是旧的」，就是浏览器缓存了 common.css 造成的）。
+// 文件不存在时退回 site_url，不影响页面正常输出。
+function asset_url(string $path): string {
+    $rel = ltrim(str_replace('\\', '/', $path), '/');
+    $abs = __DIR__ . '/' . $rel;
+    $v   = is_file($abs) ? (int)@filemtime($abs) : 0;
+    return site_url($rel) . ($v > 0 ? '?v=' . $v : '');
 }
 
 // 图片地址归一化：用于站点 Logo 等「可能是完整URL、也可能是相对路径」的字段

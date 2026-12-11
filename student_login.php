@@ -1,4 +1,4 @@
-﻿<?php
+<?php
 // 学员登录入口页（前台访客可访问）
 // 学员登录使用手机号+密码
 require_once __DIR__ . '/auth.php';
@@ -27,7 +27,10 @@ $msgHtml = $limit['ok']
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <title>学员登录 - <?= xclean($_siteName) ?></title>
-<link rel="stylesheet" href="<?= site_url('static/css/common.css') ?>">
+<link rel="stylesheet" href="<?= asset_url('static/css/common.css') ?>">
+<link rel="icon" href="<?= site_url('static/img/favicon.ico') ?>" sizes="any">
+<link rel="icon" type="image/png" href="<?= site_url('static/img/favicon-32.png') ?>" sizes="32x32">
+<link rel="apple-touch-icon" href="<?= site_url('static/img/apple-touch-icon.png') ?>" sizes="180x180">
 </head>
 <body>
 <div class="topbar">
@@ -65,7 +68,7 @@ $msgHtml = $limit['ok']
         </div>
     </form>
     <?php endif; ?>
-    <div class="footer">忘记密码请联系教练或管理员重置 · <?= xclean(app_ver_text()) ?></div>
+    <div class="footer">忘记密码请联系教练或管理员重置 · <a href="<?= site_url('parent_login.php') ?>">家长入口 ›</a> · <?= xclean(app_ver_text()) ?></div>
 </div>
 </div>
 <script>

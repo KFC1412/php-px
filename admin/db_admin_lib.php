@@ -279,6 +279,37 @@ function dbm_tbl_modules(string $t): array {
             ['label' => '排课管理', 'url' => 'admin/schedule.php', 'note' => '考勤签到与课时扣减的核对依据'],
             ['label' => '学员管理', 'url' => 'admin/student.php',  'note' => '学员档案中的出勤记录'],
         ],
+        'contract'      => [
+            ['label' => '合同管理', 'url' => 'admin/contract.php',    'note' => '合同列表、状态与签署进度'],
+            ['label' => '财务管理', 'url' => 'admin/finance.php',     'note' => '按 contract_id 汇总的已收 / 待收金额'],
+            ['label' => '学员端',   'url' => 'student/my_contract.php', 'note' => '学员「我的合同」'],
+            ['label' => '家长端',   'url' => 'parent/contract.php',   'note' => '家长查看与签署合同'],
+        ],
+        'contract_template' => [
+            ['label' => '合同模板', 'url' => 'admin/contract_template.php', 'note' => '模板正文与启用状态（只影响新发起的合同）'],
+            ['label' => '合同管理', 'url' => 'admin/contract.php',          'note' => '发起签约时的模板下拉'],
+        ],
+        'login_guard'   => [
+            ['label' => '登录页', 'url' => 'admin/login.php', 'note' => '被锁定的账号会提示剩余锁定时间；删掉对应行即可手工解锁'],
+        ],
+        'sync_meta'     => [
+            ['label' => '同步设置', 'url' => 'admin/supabase.php', 'note' => '云端同步状态与最近一次同步时间'],
+        ],
+        'sync_log'      => [
+            ['label' => '同步设置', 'url' => 'admin/supabase.php', 'note' => '同步历史与失败原因'],
+        ],
+        'sync_conflict' => [
+            ['label' => '同步设置', 'url' => 'admin/supabase.php', 'note' => '冲突列表与人工裁决'],
+        ],
+        'sync_queue'    => [
+            ['label' => '同步设置', 'url' => 'admin/supabase.php', 'note' => '待推送队列；积压说明同步没跑或推送失败'],
+        ],
+        'sync_suppress' => [
+            ['label' => '同步设置', 'url' => 'admin/supabase.php', 'note' => '同步回写时的临时抑制标记（正常应为空）'],
+        ],
+        'att_code_try'  => [
+            ['label' => '学员端签到', 'url' => 'student/schedule.php', 'note' => '签到码输错次数与临时锁定'],
+        ],
     ];
     $rows = $map[$t] ?? [];
     foreach ($rows as &$r) { $r['url'] = site_url($r['url']); }

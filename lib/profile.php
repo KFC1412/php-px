@@ -166,6 +166,69 @@ function coach_job_norm($v): int {
     return in_array($v, [JOB_UNSET, JOB_FULL, JOB_PART], true) ? $v : JOB_UNSET;
 }
 
+// ============ 未成年判定 / 监护人（法定代理人） ============
+/**
+ * 是否未成年学员。
+ * 口径与合同模块完全一致：按 birthday 现算年龄，**不满 18 周岁即未成年**；
+ * 生日为空或非法一律按未成年处理（保守兜底 —— 漏判成成年要比多要一次监护人信息严重得多）。
+ */
+function student_is_minor($row): bool {
+    if (!is_array($row)) return true;
+    $birthday = trim((string)($row['birthday'] ?? ''));
+    if ($birthday === '') return true;
+    $age = age_from_birthday($birthday);
+    if ($age === null) return true;
+    return $age < 18;
+}
+
+/** 监护人与学员关系：下拉选项，同时是服务端校验白名单 */
+function guardian_relations(): array {
+    return ['父亲', '母亲', '祖父母', '外祖父母', '兄姐', '其他监护人'];
+}
+
+/**
+ * 渲染「监护人」三行表单控件（学员管理开通/编辑共用）。
+ * 与 gender/birthday 一样只负责初始值；「填了生日就自动显示/隐藏」由 static/js/profile.js 处理。
+ */
+function guardian_fields_html(array $row): string {
+    $n = trim((string)($row['guardian_name'] ?? ''));
+    $r = trim((string)($row['guardian_relation'] ?? ''));
+    $p = trim((string)($row['guardian_phone'] ?? ''));
+    if (!in_array($r, guardian_relations(), true)) $r = guardian_relations()[0];
+
+    $show = student_is_minor($row) ? '' : ' style="display:none"';
+    $h = '<div id="guardianBox"' . $show . '>'
+       . '<div class="form-row"><label></label><div class="ctrl" style="color:#e65100;font-weight:bold;border-bottom:1px solid #ffe0b2;padding-bottom:4px">'
+       . '监护人（法定代理人）<span class="badge orange" style="font-weight:normal;margin-left:6px">未成年学员填写</span>'
+       . '<span id="guardianTip" style="color:#8d6e63;font-weight:normal;font-size:12px;margin-left:8px"></span></div></div>';
+
+    $h .= '<div class="form-row"><label>监护人姓名</label><div class="ctrl">'
+        . '<input type="text" name="guardian_name" id="guardian_name" maxlength="20" value="' . xclean($n) . '" placeholder="如：王建国">'
+        . '</div></div>';
+    $h .= '<div class="form-row"><label>与学员关系</label><div class="ctrl"><select name="guardian_relation" id="guardian_relation">';
+    foreach (guardian_relations() as $gr) {
+        $h .= '<option value="' . xclean($gr) . '"' . ($r === $gr ? ' selected' : '') . '>' . xclean($gr) . '</option>';
+    }
+    $h .= '</select></div></div>';
+    $h .= '<div class="form-row"><label>监护人电话</label><div class="ctrl">'
+        . '<input type="tel" name="guardian_phone" id="guardian_phone" maxlength="11" value="' . xclean($p) . '" placeholder="11位手机号">'
+        . '<div class="hint">未成年学员签合同时由监护人代为签署，这里填的姓名/关系/电话会自动带进合同（成年学员无需填写，保存时会自动清空）。</div>'
+        . '</div></div>';
+
+    $h .= '</div>';
+    return $h;
+}
+
+/** 监护人文案：未成年且填了才显示，格式「王建国（父亲）13800000000」；否则空串 */
+function guardian_text($row): string {
+    if (!is_array($row)) return '';
+    $n = trim((string)($row['guardian_name'] ?? ''));
+    if ($n === '') return '';
+    $r = trim((string)($row['guardian_relation'] ?? ''));
+    $p = trim((string)($row['guardian_phone'] ?? ''));
+    return $n . ($r !== '' ? '（' . $r . '）' : '') . ($p !== '' ? ' ' . $p : '');
+}
+
 // ============ 表单字段渲染（管理员端 / 学员端 / 教练端共用同一份） ============
 /**
  * 渲染「性别 / 出生日期 / 级别（+ 教练任职类型）」四行表单控件。
@@ -217,4 +280,41 @@ function profile_fields_html(array $row, bool $withJob = false): string {
     }
 
     return $h;
+}
+
+// ============ 电子邮箱（学员 / 教练共用） ============
+// 只用于系统通知邮件，不对外展示；允许留空表示「不接收邮件」。
+// 不做唯一约束：一家人共用一个邮箱是常态，强制唯一会让人填不进去。
+const EMAIL_MAX_LEN = 60;
+
+/** 规范化：去空白 + 转小写（邮箱域名不区分大小写，统一小写便于比对与排查）。
+ *  ⚠️ 这里**不做截断**：截断会把域名切掉，变成一个「看着合法、其实永远收不到」的地址；
+ *     超长由 email_ok() 直接判不合格，让用户看到明确的错误提示。 */
+function email_norm($v): string {
+    return strtolower(trim((string)$v));
+}
+
+/** 校验：空串合法（表示不接收），非空必须是合法邮箱且不超长。 */
+function email_ok(string $s): bool {
+    if ($s === '') return true;
+    return mb_strlen($s, 'UTF-8') <= EMAIL_MAX_LEN && v_email($s);
+}
+
+/** 表单片段：电子邮箱输入框（后台与自助端共用）。 */
+function email_field_html(array $row, bool $selfService = false): string {
+    $e = trim((string)($row['email'] ?? ''));
+    $hint = $selfService
+        ? '用于接收合同、课时、排课等通知邮件；留空表示不接收，随时可修改'
+        : '留空表示该学员/教练不接收邮件通知；只用于系统通知，不会在前台展示';
+    return '<div class="form-row"><label>电子邮箱</label><div class="ctrl">'
+        . '<input type="email" name="email" id="email" maxlength="' . EMAIL_MAX_LEN . '"'
+        . ' value="' . xclean($e) . '" placeholder="name@example.com（可留空）" autocomplete="off">'
+        . '<div class="hint">' . xclean($hint) . '</div>'
+        . '</div></div>';
+}
+
+/** 展示用：没有邮箱时给灰色占位，避免表格里出现空白单元格。 */
+function email_text($v): string {
+    $s = trim((string)$v);
+    return $s !== '' ? $s : '—';
 }

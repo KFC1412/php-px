@@ -5,13 +5,13 @@ require_once __DIR__ . '/header.php';
 $cch = current_coach();
 $pdo = db();
 
-$stmt = $pdo->prepare("SELECT name, phone, avatar, skill, hour_rate, gender, birthday, level, job_type, status, created_at FROM coach WHERE id=?");
+$stmt = $pdo->prepare("SELECT name, phone, email, avatar, skill, hour_rate, gender, birthday, level, job_type, status, created_at FROM coach WHERE id=?");
 $stmt->execute([$cch['id']]);
 $info = $stmt->fetch();
 // ⚠️ 会话里的教练 id 可能已不存在（账号被删）：fetch() 返回 false。
 //    必须收敛成空数组 —— 否则把 null 传给带类型的档案函数会致命 TypeError → 整页 500。
 if (!is_array($info)) $info = [];
-$info += ['name'=>'', 'phone'=>'', 'avatar'=>'', 'skill'=>'', 'hour_rate'=>0,
+$info += ['name'=>'', 'phone'=>'', 'email'=>'', 'avatar'=>'', 'skill'=>'', 'hour_rate'=>0,
           'gender'=>GENDER_UNKNOWN, 'birthday'=>'', 'level'=>'', 'job_type'=>JOB_UNSET,
           'status'=>1, 'created_at'=>''];
 
@@ -20,7 +20,7 @@ $statusMap = [1 => '在职', 2 => '休假', 0 => '停用'];
 <div class="card">
     <h2>我的资料</h2>
 <?php /* 本页有两个表单，各自只渲染属于自己那几个码：见 lib/error.php:msg_html_only() */ ?>
-<?= msg_html_only('coach.profile', ['infook', 'infoerr']) ?>
+<?= msg_html_only('coach.profile', ['infook', 'infoerr', 'infoemail']) ?>
     <div style="display:table;width:100%;table-layout:fixed">
         <div style="display:table-cell;width:90px;vertical-align:top">
             <?php if ($info['avatar']): ?>
@@ -42,6 +42,9 @@ $statusMap = [1 => '在职', 2 => '休假', 0 => '停用'];
                     <th>课时费单价</th><td><?= (float)$info['hour_rate'] > 0 ? '¥' . number_format((float)$info['hour_rate'], 2) . ' / 课时' : '<span style="color:#999">未设置</span>' ?></td></tr>
                 <tr><th>在职状态</th><td><span class="badge <?= [1=>'green',2=>'orange',0=>'gray'][(int)$info['status']] ?? 'gray' ?>"><?= xclean($statusMap[(int)$info['status']] ?? '未知') ?></span></td>
                     <th>加入时间</th><td><?= xclean($info['created_at']) ?></td></tr>
+                <tr><th>电子邮箱</th><td colspan="3"><?php if (trim((string)$info['email']) !== ''): ?><?= xclean($info['email']) ?>
+                        <span style="color:#999;font-size:12px;margin-left:8px">用于接收排课调整、请假审核等通知</span>
+                    <?php else: ?><span style="color:#999">未登记（暂不接收邮件通知，可在下方填写）</span><?php endif; ?></td></tr>
             </table>
         </div>
     </div>
@@ -49,6 +52,7 @@ $statusMap = [1 => '在职', 2 => '休假', 0 => '停用'];
         <?= csrf_field() ?>
         <div class="msg info">姓名、电话、擅长项目、课时费与任职类型由机构维护，如需修改请联系管理员。</div>
 <?= profile_fields_html($info) ?>
+<?= email_field_html($info, true) ?>
         <div class="form-row">
             <label></label>
             <div class="ctrl"><button type="submit">保存资料</button></div>

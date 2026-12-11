@@ -1,7 +1,8 @@
 <?php
 // ============================================================
 // 数据库管理 - 「安全设置」写操作处理端
-// 动作：totp_on / totp_off / totp_backup / trust_revoke / mail_save / mail_test / alert_save
+// 动作：totp_on / totp_off / totp_backup / trust_revoke / alert_save
+//      （mail_save / mail_test / notify_save 已迁到 admin/mail_do.php）
 // 规则：POST + CSRF；一律要求当前已通过二次验证；
 //       涉及第二因子配置变更的动作额外要求 5 分钟内真实验证过（敏感窗口）。
 // ============================================================
@@ -124,47 +125,9 @@ if ($act === 'alert_save') {
     dbms_go($back, '告警设置已保存');
 }
 
-// ==================== 保存 SMTP 配置 ====================
-if ($act === 'mail_save') {
-    if (!dbm_guard_ok()) {
-        header('Location: ' . dbm_guard_verify_url('timeout'));
-        exit;
-    }
-    $old = dbm_mail_config();
-    $pass = (string)($_POST['pass'] ?? '');
-    // 密码留空表示「不修改」，避免每次保存都要重填授权码
-    if ($pass === '') $pass = (string)$old['pass'];
+// ==================== 邮件相关动作已迁出 ====================
+// 发信配置 / 测试发信 / 业务通知开关现在由 admin/mail_do.php 处理（后台「邮件通知」页），
+// 这里只保留与数据库安全本身相关的动作（二次验证、信任设备、告警触发条件）。
 
-    $secure = strtolower((string)($_POST['secure'] ?? 'ssl'));
-    if (!in_array($secure, ['ssl', 'tls', 'none'], true)) $secure = 'ssl';
-
-    $cfg = [
-        'enabled' => empty($_POST['enabled']) ? 0 : 1,
-        'host'    => trim((string)($_POST['host'] ?? '')),
-        'port'    => max(1, min(65535, (int)($_POST['port'] ?? 465))),
-        'secure'  => $secure,
-        'user'    => trim((string)($_POST['user'] ?? '')),
-        'pass'    => $pass,
-        'from'    => trim((string)($_POST['from'] ?? '')),
-        'to'      => trim((string)($_POST['to'] ?? '')),
-    ];
-    dbm_mail_save($cfg);
-    log_operation('数据库管理-安全', 'SMTP 告警邮件配置已更新：' . ($cfg['host'] !== '' ? $cfg['host'] . ':' . $cfg['port'] : '（未填写服务器）')
-        . '，状态 ' . ($cfg['enabled'] ? '已启用' : '未启用'));
-    dbms_go($back . '#mail', 'SMTP 配置已保存');
-}
-
-// ==================== 发送测试邮件 ====================
-if ($act === 'mail_test') {
-    if (!dbm_guard_ok()) {
-        header('Location: ' . dbm_guard_verify_url('timeout'));
-        exit;
-    }
-    [$ok, $err] = dbm_mail_test();
-    log_operation('数据库管理-安全', '发送测试告警邮件：' . ($ok ? '成功' : '失败 - ' . $err));
-    dbms_go($back . '#mail', $ok
-        ? '测试邮件已发出，请检查收件箱（含垃圾邮件箱）。'
-        : '发送失败：' . $err, $ok ? 'ok' : 'err');
-}
 
 dbms_go($back, '未识别的操作', 'err');

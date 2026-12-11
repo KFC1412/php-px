@@ -8,7 +8,11 @@
 #      目录浏览防护改由各目录的 index 文件与主机默认配置承担；
 #   3) 兼容 Apache 2.2（Order/Deny）与 2.4（Require），两者都写在 IfModule 里；
 #   4) FilesMatch 只能匹配"文件名"，不能匹配路径，
-#      因此目录级保护放到各自目录的 .htaccess（见 db/.htaccess、upload/.htaccess）。
+#      因此目录级保护放到各自目录的 .htaccess（见 db/.htaccess、upload/.htaccess）；
+#   5) 重写规则一律「先放行真实文件/目录，再改写」—— 静态资源、admin/ 等真实存在的
+#      路径根本不会进入规则，既省一次正则匹配，也杜绝"把静态文件改写走"的误伤；
+#   6) 每条规则都只做「别名」，不强迫跳转：旧的 course.php / news.php?id=3 永远可用，
+#      伪静态地址与原生地址并存，主机没开 Rewrite 时站内链接也不会断。
 # ============================================================
 
 # ============ 默认字符集 ============
@@ -19,25 +23,69 @@ AddDefaultCharset UTF-8
     DirectoryIndex index.php index.html
 </IfModule>
 
+# ============ 自定义 404 ============
+# 这里故意**不用** ErrorDocument，原因有两个：
+#   1) `ErrorDocument 404 404.php` 这种不带头斜杠的写法会被 Apache 当成「提示文字」
+#      原样输出（页面上只会看到“404.php”五个字符），不是跳转；
+#   2) `ErrorDocument 404 /404.php` 又写死了站点根，装到子目录时必然指错。
+# 改为在重写规则末尾用一条兜底规则内部转发到 404.php（见下方第 7 条），
+# 子目录部署同样有效，且页面自己会发 404 状态码。
+
 # ============ URL 重写（伪静态） ============
-# 公告详情：/news-1.html → news.php?id=1
 # 不要写死 RewriteBase /：不设置时，相对替换目标会自动以本 .htaccess 所在目录为基准，
 # 因此项目部署在根目录或任意子目录都能正确工作。
 <IfModule mod_rewrite.c>
     RewriteEngine On
 
-    RewriteRule ^news-([0-9]+)\.html$ news.php?id=$1 [L,QSA]
-
-    # ---- 强制 HTTPS（已启用；要临时关闭只需给下面 3 行行首加 #）----
-    # 为什么必须有：手机用 http:// 打开本站时，浏览器会**硬性禁止**网页调用摄像头
+    # ---------- 1) 强制 HTTPS（必须排在最前）----------
+    # 为什么要放在重写之前：若先改写再跳转，会多一次内部重写，且 301 的 Location
+    # 会带上改写后的路径，日志与浏览器历史都变脏。
+    # 为什么要强制：手机用 http:// 打开本站时，浏览器会**硬性禁止**网页调用摄像头
     # （安全上下文限制，与任何代码无关）→ 学员端「扫一扫」点了毫无反应。
-    # 也就是说「服务器装了证书」还不够，必须让学员**实际经 https 访问**。
-    # ⚠️ 本地调试（http://127.0.0.1）已被下面的 RewriteCond 豁免，无需改动。
+    # ⚠️ 本地调试（http://127.0.0.1、localhost）已被 RewriteCond 豁免，无需改动。
     # ⚠️ 若前面还有 Nginx/CDN 卸载 TLS，%{HTTPS} 恒为 off，此时改用：
     #     RewriteCond %{HTTP:X-Forwarded-Proto} !https
     RewriteCond %{HTTPS} off
     RewriteCond %{HTTP_HOST} !^(localhost|127\.0\.0\.1)(:[0-9]+)?$ [NC]
     RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
+
+    # ---------- 2) 真实存在的文件/目录直接放行 ----------
+    # 静态资源、admin/ student/ coach/ parent/、upload/ 全是真实路径，交给 Apache 处理。
+    RewriteCond %{REQUEST_FILENAME} -f [OR]
+    RewriteCond %{REQUEST_FILENAME} -d
+    RewriteRule ^ - [L]
+
+    # ---------- 3) 合并重复斜杠：/a//b//c → /a/b/c ----------
+    # 只纠正一次（301），避免爬虫把 //、/// 当成不同页面重复收录。
+    RewriteCond %{REQUEST_URI} ^(.*?)//+(.*)$
+    RewriteRule ^ %1/%2 [R=301,L]
+
+    # ---------- 4) 新闻公告 ----------
+    # 列表：/news.html 或 /news/
+    RewriteRule ^news(\.html|/)?$              news.php                    [L,QSA]
+    # 详情（三种写法等价）：/news-12.html、/news/12、/news/12.html
+    RewriteRule ^news-([0-9]+)\.html$          news.php?id=$1              [L,QSA]
+    RewriteRule ^news/([0-9]+)(\.html)?/?$     news.php?id=$1              [L,QSA]
+
+    # ---------- 5) 栏目别名（.html 结尾，便于对外宣传与搜索引擎收录） ----------
+    RewriteRule ^course\.html$                 course.php                  [L]
+    RewriteRule ^coach\.html$                  coach.php                   [L]
+    RewriteRule ^court\.html$                  court.php                   [L]
+    RewriteRule ^contact\.html$                contact.php                 [L]
+    RewriteRule ^trial\.html$                  trial_book.php              [L]
+    RewriteRule ^message\.html$                message.php                 [L]
+
+    # ---------- 6) 合同签署短链：/s/<token> ----------
+    # 令牌本身 32 位十六进制，塞进 ?token= 后 URL 很长，二维码点阵会很密、手机不好扫。
+    # 换成 /s/xxx 后字符数减半，扫码成功率明显提升。
+    # 说明：站内仍优先使用 contract_sign.php?token=（主机没开 Rewrite 也不会断），
+    #       这条规则只是让短链也能直接打开。
+    RewriteRule ^s/([A-Za-z0-9]{16,64})/?$     contract_sign.php?token=$1  [L,QSA]
+
+    # ---------- 7) 兜底：其余请求统一走 404 页 ----------
+    # 走到这里说明：既不是真实文件/目录，也没被上面的别名命中。
+    # 内部转发（不带 R 标志）——浏览器地址栏保持原样，404.php 自己发 404 状态码。
+    RewriteRule ^ 404.php [L]
 </IfModule>
 
 # ============ 安全防护：禁止访问敏感文件 ============
@@ -63,3 +111,8 @@ AddDefaultCharset UTF-8
         Deny from all
     </IfModule>
 </FilesMatch>
+
+# 版本库与编辑器残留（不在上述扩展名名单里的，单独拦一路）
+<IfModule mod_alias.c>
+    RedirectMatch 404 (?i)/(\.git|\.svn|\.hg|node_modules)(/|$)
+</IfModule>

@@ -1,4 +1,4 @@
-﻿<?php
+<?php
 // 管理员在线留言管理 - 标记已读/回复
 require_once __DIR__ . '/header.php';
 $pdo = db();

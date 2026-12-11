@@ -254,126 +254,31 @@ function dbm_trust_list(): array {
 function dbm_trust_count(): int { return count(dbm_trust_list()); }
 
 // ============================================================
-// 五、SMTP 邮件（极简客户端，够发告警即可）
+// 五、邮件（配置与发送实现都在 lib/mail.php：SMTP Hub API 优先，本地 SMTP 容灾）
 // ============================================================
+// 配置统一由 lib/mail.php 读写（API + SMTP 一份配置，避免两处各存一套）
 function dbm_mail_config(): array {
-    $raw = dbm_setting_get(DBM_MAIL_KEY);
-    $d   = $raw !== '' ? json_decode($raw, true) : null;
-    $d   = is_array($d) ? $d : [];
-    return array_merge([
-        'enabled' => 0,
-        'host'    => '',
-        'port'    => 465,
-        'secure'  => 'ssl',      // ssl | tls | none
-        'user'    => '',
-        'pass'    => '',
-        'from'    => '',
-        'to'      => '',
-    ], $d);
+    return mail_config();
 }
 
 function dbm_mail_save(array $c): void {
-    dbm_setting_set(DBM_MAIL_KEY, json_encode($c, JSON_UNESCAPED_UNICODE), '数据库管理告警邮件 SMTP 配置');
+    mail_config_save($c);
 }
 
-// 发送一封邮件，返回 [是否成功, 错误信息]
+// 发送一封邮件（兼容旧调用：直接走本地 SMTP 通道），返回 [是否成功, 错误信息]
 function dbm_smtp_send(array $cfg, string $to, string $subject, string $body): array {
-    $host = trim((string)$cfg['host']);
-    if ($host === '')    return [false, '未配置 SMTP 服务器地址'];
-    if (trim($to) === '') return [false, '未配置收件人邮箱'];
-
-    $port    = (int)$cfg['port'] ?: 465;
-    $secure  = strtolower((string)$cfg['secure']);
-    $timeout = 12;
-
-    $remote = ($secure === 'ssl' ? 'ssl://' : 'tcp://') . $host . ':' . $port;
-    $ctx = stream_context_create(['ssl' => [
-        'verify_peer'       => false,
-        'verify_peer_name'  => false,
-        'allow_self_signed' => true,
-    ]]);
-    $fp = @stream_socket_client($remote, $errno, $errstr, $timeout, STREAM_CLIENT_CONNECT, $ctx);
-    if (!$fp) return [false, "连接 {$host}:{$port} 失败：{$errstr}"];
-    stream_set_timeout($fp, $timeout);
-
-    $read = function () use ($fp) {
-        $data = '';
-        while (($line = fgets($fp, 515)) !== false) {
-            $data .= $line;
-            if (strlen($line) > 3 && $line[3] === ' ') break;   // 多行响应的最后一行
-        }
-        return $data;
-    };
-    $cmd = function (string $c, int $expect) use ($fp, $read) {
-        fwrite($fp, $c . "\r\n");
-        $r = $read();
-        return [((int)substr($r, 0, 3) === $expect), $r];
-    };
-
-    $read();                                   // 服务端欢迎语（220）
-
-    [$ok, $r] = $cmd('EHLO localhost', 250);
-    if (!$ok) { fclose($fp); return [false, 'EHLO 失败：' . trim($r)]; }
-
-    if ($secure === 'tls') {
-        [$ok, $r] = $cmd('STARTTLS', 220);
-        if (!$ok) { fclose($fp); return [false, 'STARTTLS 失败：' . trim($r)]; }
-        if (!@stream_socket_enable_crypto($fp, true, STREAM_CRYPTO_METHOD_TLS_CLIENT)) {
-            fclose($fp); return [false, 'TLS 握手失败'];
-        }
-        [$ok, $r] = $cmd('EHLO localhost', 250);
-        if (!$ok) { fclose($fp); return [false, 'TLS 后 EHLO 失败：' . trim($r)]; }
-    }
-
-    $user = (string)$cfg['user'];
-    $pass = (string)$cfg['pass'];
-    if ($user !== '') {
-        [$ok, $r] = $cmd('AUTH LOGIN', 334);
-        if (!$ok) { fclose($fp); return [false, 'AUTH LOGIN 被拒：' . trim($r)]; }
-        [$ok, $r] = $cmd(base64_encode($user), 334);
-        if (!$ok) { fclose($fp); return [false, 'SMTP 用户名被拒：' . trim($r)]; }
-        [$ok, $r] = $cmd(base64_encode($pass), 235);
-        if (!$ok) {
-            fclose($fp);
-            return [false, 'SMTP 密码被拒（多数邮箱需使用「SMTP 授权码」而非登录密码）：' . trim($r)];
-        }
-    }
-
-    $from = trim((string)$cfg['from']) !== '' ? trim((string)$cfg['from']) : $user;
-    if ($from === '') { fclose($fp); return [false, '缺少发件人地址']; }
-
-    [$ok, $r] = $cmd('MAIL FROM:<' . $from . '>', 250);
-    if (!$ok) { fclose($fp); return [false, 'MAIL FROM 被拒：' . trim($r)]; }
-    [$ok, $r] = $cmd('RCPT TO:<' . $to . '>', 250);
-    if (!$ok) { fclose($fp); return [false, 'RCPT TO 被拒：' . trim($r)]; }
-    [$ok, $r] = $cmd('DATA', 354);
-    if (!$ok) { fclose($fp); return [false, 'DATA 被拒：' . trim($r)]; }
-
-    $headers = 'From: =?UTF-8?B?' . base64_encode('数据库管理告警') . "?= <{$from}>\r\n"
-             . "To: <{$to}>\r\n"
-             . 'Subject: =?UTF-8?B?' . base64_encode($subject) . "?=\r\n"
-             . "MIME-Version: 1.0\r\n"
-             . "Content-Type: text/plain; charset=UTF-8\r\n"
-             . "Content-Transfer-Encoding: base64\r\n"
-             . 'Date: ' . date('r') . "\r\n";
-    $payload = rtrim(chunk_split(base64_encode(str_replace("\n", "\r\n", $body)), 76, "\r\n"), "\r\n");
-    fwrite($fp, $headers . "\r\n" . $payload . "\r\n.\r\n");
-
-    $r = $read();
-    fwrite($fp, "QUIT\r\n");
-    fclose($fp);
-
-    return ((int)substr($r, 0, 3) === 250) ? [true, ''] : [false, '投递失败：' . trim($r)];
+    return mail_smtp_send($cfg, $to, $subject, $body);
 }
 
-// 发一封测试邮件（安全设置页「发送测试邮件」按钮用，直接把错误回显给管理员）
+// 发一封测试邮件：优先 API、失败回退 SMTP，返回 [是否成功, 说明]
 function dbm_mail_test(string $to = ''): array {
-    $m = dbm_mail_config();
-    if (trim($to) === '') $to = trim((string)$m['to']) !== '' ? trim((string)$m['to']) : trim((string)$m['user']);
-    $body = "这是一封来自「羽毛球培训管理系统 · 数据库管理」的测试邮件。\n\n"
-          . "收到它说明 SMTP 配置可用，之后发生安全事件时将向此邮箱发送告警。\n"
-          . "发送时间：" . date('Y-m-d H:i:s') . "\n";
-    return dbm_smtp_send($m, $to, '【测试】数据库管理告警邮件配置', $body);
+    $r = mail_test($to);
+    if ($r['ok']) {
+        $via   = $r['via'] === 'api' ? 'SMTP Hub API' : '本地 SMTP';
+        $extra = !empty($r['channel']) ? '（通道：' . $r['channel'] . '）' : '';
+        return [true, '已通过 ' . $via . ' 发出' . $extra];
+    }
+    return [false, $r['error']];
 }
 
 // ============================================================
@@ -397,7 +302,7 @@ function dbm_alert(string $event, string $detail): void {
         $m = dbm_mail_config();
         if (empty($m['enabled'])) return;
 
-        $to = trim((string)$m['to']) !== '' ? trim((string)$m['to']) : trim((string)$m['user']);
+        $to = mail_default_to($m);
         if ($to === '') return;
 
         // 同类事件限流（避免连错时把邮箱刷爆）
@@ -419,7 +324,17 @@ function dbm_alert(string $event, string $detail): void {
               . "站点：" . (string)($_SERVER['HTTP_HOST'] ?? '') . "\n\n"
               . "详情：" . $detail . "\n\n"
               . "如非本人操作，请立即登录后台修改登录密码与安全码，并到「安全设置」吊销信任设备。\n";
-        @dbm_smtp_send($m, $to, '【安全告警】' . $event, $body);
+        $html = '<p><strong>【羽毛球培训管理系统 · 安全告警】</strong></p>'
+              . '<p>事件：' . htmlspecialchars($event, ENT_QUOTES, 'UTF-8') . '<br>'
+              . '时间：' . date('Y-m-d H:i:s') . '<br>'
+              . '账号：' . htmlspecialchars((string)($_SESSION['admin_username'] ?? '（未登录）'), ENT_QUOTES, 'UTF-8') . '<br>'
+              . '来源 IP：' . htmlspecialchars((string)($_SERVER['REMOTE_ADDR'] ?? ''), ENT_QUOTES, 'UTF-8') . '<br>'
+              . '站点：' . htmlspecialchars((string)($_SERVER['HTTP_HOST'] ?? ''), ENT_QUOTES, 'UTF-8') . '</p>'
+              . '<p>详情：' . htmlspecialchars($detail, ENT_QUOTES, 'UTF-8') . '</p>'
+              . '<p>如非本人操作，请立即登录后台修改登录密码与安全码，并到「安全设置」吊销信任设备。</p>';
+
+        // API 优先、本地 SMTP 兜底；两条都失败也只写日志，不影响业务
+        mail_send($to, '【安全告警】' . $event, $body, $html, $m, 'alert');
     } catch (Throwable $e) {
         // 告警只是辅助手段，绝不能因为它让业务流程失败
     }

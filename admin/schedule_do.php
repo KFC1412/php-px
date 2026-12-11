@@ -43,9 +43,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         $pdo->prepare("UPDATE leave_apply SET audit_status=2, audit_by=?, audit_time=? WHERE schedule_id=? AND audit_status=0")
             ->execute([$admin['username'], date('Y-m-d H:i:s'), $id]);
         log_operation('排课取消', '排课ID=' . $id . ' ' . $peopleTxt . ' 时间=' . $sc['start_time']);
-        // 全部学员通知
+        // 全部学员通知（同步发邮件）
         foreach ($studentList as $sid) {
-            notice_to_student($sid, '排课已取消', '您的排课（' . $sc['start_time'] . '）已被取消，如有疑问请联系教练。');
+            notice_to_student($sid, '排课已取消', '您的排课（' . $sc['start_time'] . '）已被取消，如有疑问请联系教练。', true);
+        }
+        // 该节课的教练同样要收到：学员不来了，教练不必白跑一趟
+        foreach ($coachList as $cid) {
+            mail_notify_coach($cid, '排课已取消', '您的排课（' . $sc['start_time'] . '，学员：' . implode('、', $stuNames) . '）已被管理员取消。');
         }
         header('Location: ' . site_url('admin/schedule.php?msg=cancelok'));
         exit;
@@ -237,7 +241,10 @@ if ($act === 'edit' && $id > 0) {
     log_operation('排课修改', '排课ID=' . $id . ' 学员' . count($studentIds) . '名 教练' . count($coachIds) . '名'
         . ' 签到方式=' . att_mode_label(['sign_mode' => $signMode]) . ' 一键签到=' . att_direct_label(['direct_sign' => $directSign]));
     foreach ($studentIds as $sid) {
-        notice_to_student($sid, '排课已修改', '您的排课已修改为：' . $startTime . ' ~ ' . $endTime);
+        notice_to_student($sid, '排课已修改', '您的排课已修改为：' . $startTime . ' ~ ' . $endTime, true);
+    }
+    foreach ($coachIds as $cid) {
+        mail_notify_coach($cid, '排课已修改', '您的排课已修改为：' . $startTime . ' ~ ' . $endTime . '（学员：' . implode('、', sched_names($pdo, $studentIds, 'student')) . '），请留意课表。');
     }
     header('Location: ' . site_url('admin/schedule.php?msg=editok'));
     exit;
@@ -300,7 +307,10 @@ log_operation('排课新增', $cntInfo . $failInfo);
 if ($created > 0) {
     $title = $batch ? "周期排课已创建" : "排课已创建";
     foreach ($studentIds as $sid) {
-        notice_to_student($sid, $title, "已为您新增 {$created} 条排课记录，开始时间：" . $startTime . "，请在「我的课表」查看。");
+        notice_to_student($sid, $title, "已为您新增 {$created} 条排课记录，开始时间：" . $startTime . "，请在「我的课表」查看。", true);
+    }
+    foreach ($coachIds as $cid) {
+        mail_notify_coach($cid, $title, "已为您安排 {$created} 条排课，开始时间：" . $startTime . "，请在「我的课表」查看。");
     }
 }
 // 被跳过的时段把原因一并回传到列表页（否则管理员只能看到「部分跳过」却不知为何）

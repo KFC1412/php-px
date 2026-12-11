@@ -145,6 +145,50 @@ function student_logout() {
     session_destroy();
 }
 
+// ============ 家长登录态（2026-12-10 新增，独立第四套 session 命名空间） ============
+// 家长端的身份 = 「某位监护人名下的某个学员」。家长本来就是通过监护人手机号与孩子手机号
+// 这两条信息关联的，所以登录凭据就用这两个号码：不需要短信通道，也不会被陌生人猜到。
+function is_parent_logged_in(): bool {
+    start_session();
+    if (empty($_SESSION['parent_student_id'])) return false;
+    if (!empty($_SESSION['parent_last_active']) && (time() - $_SESSION['parent_last_active']) > 7200) {
+        unset($_SESSION['parent_student_id'], $_SESSION['parent_name'], $_SESSION['parent_student_name']);
+        return false;
+    }
+    $_SESSION['parent_last_active'] = time();
+    return true;
+}
+
+function require_parent_login() {
+    if (!is_parent_logged_in()) {
+        $back = safe_back_path((string)($_SERVER['REQUEST_URI'] ?? ''));
+        header('Location: ' . site_url('parent_login.php' . ($back !== '' ? '?back=' . urlencode($back) : '')));
+        exit;
+    }
+}
+
+function current_parent(): array {
+    if (!is_parent_logged_in()) return [];
+    return [
+        'student_id'   => (int)$_SESSION['parent_student_id'],
+        'name'         => (string)($_SESSION['parent_name'] ?? ''),          // 监护人姓名
+        'student_name' => (string)($_SESSION['parent_student_name'] ?? ''),
+    ];
+}
+
+function parent_login_ok(array $stu, string $guardianName) {
+    session_regenerate_id(true);
+    $_SESSION['parent_student_id']   = (int)$stu['id'];
+    $_SESSION['parent_student_name'] = (string)$stu['name'];
+    $_SESSION['parent_name']         = $guardianName;
+    $_SESSION['parent_last_active']  = time();
+}
+
+function parent_logout() {
+    start_session();
+    unset($_SESSION['parent_student_id'], $_SESSION['parent_name'], $_SESSION['parent_student_name'], $_SESSION['parent_last_active']);
+}
+
 // ============ 教练登录态（独立第三套session命名空间） ============
 function is_coach_logged_in(): bool {
     start_session();
@@ -227,12 +271,81 @@ function clear_login_fail(string $key) {
     unset($_SESSION['login_fail_' . $key]);
 }
 
+// ============ 账号维度登录防护（2026-12-10 新增） ============
+// 原来的计数只存在 session 里：攻击者清掉 Cookie 就是一个全新的计数，等于没防。
+// 这里按「scope + 账号」落库，换浏览器、换 IP 也绕不过；
+// 规则：10 分钟内错 5 次锁 15 分钟，错满 10 次锁 60 分钟。
+// scope：admin / student / coach / parent
+
+function login_guard_check(string $scope, string $account): array {
+    if ($account === '') return ['ok' => true, 'msg' => '', 'left' => 0];
+    try {
+        $pdo = db();
+        $st = $pdo->prepare("SELECT fail_count, first_at, lock_until FROM login_guard WHERE scope=? AND account=?");
+        $st->execute([$scope, $account]);
+        $r = $st->fetch();
+    } catch (PDOException $e) {
+        return ['ok' => true, 'msg' => '', 'left' => 0];   // 表还没建好时不拦人，宁可放过也不误锁
+    }
+    if (!$r) return ['ok' => true, 'msg' => '', 'left' => 0];
+    $now = time();
+    if ((int)$r['lock_until'] > $now) {
+        $wait = (int)ceil(((int)$r['lock_until'] - $now) / 60);
+        return ['ok' => false, 'msg' => "该账号登录失败次数过多，请 {$wait} 分钟后再试", 'left' => $wait];
+    }
+    // 10 分钟窗口早已过去的旧计数，当作已失效
+    if ($now - (int)$r['first_at'] > 600 && (int)$r['lock_until'] <= $now) {
+        return ['ok' => true, 'msg' => '', 'left' => 0];
+    }
+    return ['ok' => true, 'msg' => '', 'left' => max(0, 5 - (int)$r['fail_count'])];
+}
+
+/** 记一次失败；返回剩余可试次数（0 表示本次已触发锁定） */
+function login_guard_fail(string $scope, string $account): int {
+    if ($account === '') return 5;
+    try {
+        $pdo = db();
+        $now = time();
+        $st = $pdo->prepare("SELECT fail_count, first_at FROM login_guard WHERE scope=? AND account=?");
+        $st->execute([$scope, $account]);
+        $r = $st->fetch();
+        if (!$r || $now - (int)$r['first_at'] > 600) {
+            $cnt = 1; $first = $now;
+        } else {
+            $cnt = (int)$r['fail_count'] + 1; $first = (int)$r['first_at'];
+        }
+        $lock = 0;
+        if ($cnt >= 10)      $lock = $now + 3600;
+        elseif ($cnt >= 5)   $lock = $now + 900;
+        $pdo->prepare("INSERT INTO login_guard(scope,account,fail_count,first_at,lock_until) VALUES(?,?,?,?,?)
+                       ON CONFLICT(scope,account) DO UPDATE SET fail_count=excluded.fail_count,
+                           first_at=excluded.first_at, lock_until=excluded.lock_until")
+            ->execute([$scope, $account, $cnt, $first, $lock]);
+        return $lock > 0 ? 0 : max(0, 5 - $cnt);
+    } catch (PDOException $e) {
+        return 5;   // 写不进去就不影响登录主流程
+    }
+}
+
+/** 登录成功：清掉该账号的失败记录 */
+function login_guard_clear(string $scope, string $account): void {
+    if ($account === '') return;
+    try {
+        db()->prepare("DELETE FROM login_guard WHERE scope=? AND account=?")->execute([$scope, $account]);
+    } catch (PDOException $e) { }
+}
+
 // ============ 站内消息通知写入（业务联动核心） ============
 // 任意业务模块需要给学员发消息时统一调用此函数
-function notice_to_student(int $studentId, string $title, string $content) {
+// $mail=true 表示同时发一封通知邮件（仅当学员登记了邮箱且后台开启「通知邮件」时生效；
+// 邮件失败绝不影响站内通知与主流程，内部已 try/catch）
+function notice_to_student(int $studentId, string $title, string $content, bool $mail = false) {
     $pdo = db();
     $stmt = $pdo->prepare("INSERT INTO notice_user(student_id,title,content,is_read,created_at) VALUES(?,?,?,0,?)");
     $stmt->execute([$studentId, $title, $content, date('Y-m-d H:i:s')]);
+    if ($mail && function_exists('mail_notify_student')) {
+        mail_notify_student($studentId, $title, $content);
+    }
 }
 
 // ============ 操作日志写入（业务联动核心） ============

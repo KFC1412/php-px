@@ -1,4 +1,4 @@
-﻿<?php
+<?php
 // 管理员课程管理 - 新增/编辑/删除（用户清单未列，但课程需可管理，作为合理扩展）
 require_once __DIR__ . '/header.php';
 $pdo = db();

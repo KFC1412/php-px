@@ -14,12 +14,14 @@ $nav = [
     'schedule.php'        => '排课管理',
     'schedule_template.php' => '排课模板',
     'leave.php'           => '请假审核',
+    'contract.php'        => '合同管理',
     'finance.php'         => '财务管理',
     'coach_settle.php'    => '课酬结算',
     'lesson_log.php'      => '课时流水',
     'report.php'          => '经营报表',
     'alert.php'           => '流失预警',
     'operation_log.php'   => '操作日志',
+    'mail.php'            => '邮件通知',
     'site_config.php'     => '基础信息',
     'web_config.php'      => '内容配置',
     'message_admin.php'   => '留言管理',
@@ -35,7 +37,10 @@ $nav = [
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <title><?= isset($pageTitle) ? xclean($pageTitle) : '后台管理' ?> - <?= xclean($_siteName) ?></title>
-<link rel="stylesheet" href="<?= site_url('static/css/common.css') ?>">
+<link rel="stylesheet" href="<?= asset_url('static/css/common.css') ?>">
+<link rel="icon" href="<?= site_url('static/img/favicon.ico') ?>" sizes="any">
+<link rel="icon" type="image/png" href="<?= site_url('static/img/favicon-32.png') ?>" sizes="32x32">
+<link rel="apple-touch-icon" href="<?= site_url('static/img/apple-touch-icon.png') ?>" sizes="180x180">
 <style>
 /* 后台布局：左侧菜单+右侧内容 */
 .admin-layout { display: table; width: 100%; table-layout: fixed; }

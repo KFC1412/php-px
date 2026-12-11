@@ -132,7 +132,7 @@ function leave_audit(PDO $pdo, int $leaveId, string $act, string $actor): array 
 
     // 通知与操作日志放在事务外：写日志失败不应回滚已完成的审核
     log_operation($title, "请假申请ID={$leaveId} 排课ID={$schedId} 学员={$la['stu_name']} 审核人={$actor}");
-    notice_to_student((int)$la['student_id'], $title, $content);
+    notice_to_student((int)$la['student_id'], $title, $content, true);
 
     return [
         'ok' => true, 'code' => 'ok',

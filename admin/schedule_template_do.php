@@ -167,7 +167,7 @@ if ($act === 'gen') {
             foreach (sched_id_list($t, 'student_ids', 'student_id') as $sid) {
                 if (isset($notified[$sid])) continue;
                 $notified[$sid] = 1;
-                notice_to_student($sid, '排课已批量生成', '管理员已按固定班次为您生成 ' . $month . ' 的排课，请在「我的课表」查看。');
+                notice_to_student($sid, '排课已批量生成', '管理员已按固定班次为您生成 ' . $month . ' 的排课，请在「我的课表」查看。', true);
             }
         }
     }

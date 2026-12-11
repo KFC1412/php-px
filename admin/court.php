@@ -1,4 +1,4 @@
-﻿<?php
+<?php
 // 管理员场地管理 - 新增/编辑/删除/维护时段
 require_once __DIR__ . '/header.php';
 $pdo = db();

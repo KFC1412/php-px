@@ -8,6 +8,8 @@
     <?php if ($_icp !== ''): ?>
         · <a href="https://beian.miit.gov.cn/" target="_blank" style="color:#999"><?= xclean($_icp) ?></a>
     <?php endif; ?>
+    · <a href="<?= site_url('student_login.php') ?>" style="color:#999">学员登录</a>
+    · <a href="<?= site_url('parent_login.php') ?>" style="color:#999">家长入口</a>
     · <span style="color:#999"><?= xclean(app_ver_text()) ?></span>
 </div>
 

@@ -58,6 +58,11 @@ $trendTotal  = array_sum($trendValues);
 
 $curMonth = date('Y-m');
 $today = date('Y-m-d');
+
+// 合同提醒：到期 / 课时不足 / 待签署超时（判定口径统一收敛在 lib/contract.php）
+require_once __DIR__ . '/../lib/contract.php';
+$ctAlerts = contract_alert_scan($pdo, 30, 3, 2);
+$ctAlertCnt = count($ctAlerts);
 ?>
 <!-- 快捷入口：把最常用的动作放在首屏，少点两次菜单 -->
 <div class="quick">
@@ -99,6 +104,37 @@ $today = date('Y-m-d');
             <div class="num"><?= $alertTotal ?></div><div class="lbl">课时 / 流失预警</div>
         </a>
     </div>
+</div>
+
+<div class="card">
+    <h2>合同 / 课时提醒 <a class="more" href="<?= site_url('admin/contract.php') ?>">合同管理 ›</a></h2>
+    <?php if (!$ctAlerts): ?>
+        <div style="color:#2e7d32;font-size:13px">✓ 暂无到期、课时不足或超时未签的合同。</div>
+    <?php else: ?>
+        <div style="color:#888;font-size:12px;margin-bottom:6px">
+            共 <?= $ctAlertCnt ?> 项需要处理（到期前 30 天内、剩余课时 ≤2、发出 3 天未签）
+        </div>
+        <div class="table-wrap"><table class="grid">
+            <tr><th style="width:80px">类型</th><th style="width:150px">合同编号</th><th style="width:90px">学员</th><th>说明</th><th style="width:110px">操作</th></tr>
+            <?php foreach (array_slice($ctAlerts, 0, 8) as $a): ?>
+                <tr>
+                    <td><span class="badge <?= $a['cls'] ?>"><?= xclean($a['type']) ?></span></td>
+                    <td><a href="<?= site_url('admin/contract_view.php?id=' . $a['id']) ?>"><?= xclean($a['no']) ?></a></td>
+                    <td><a href="<?= site_url('admin/student.php?act=view&id=' . $a['student_id']) ?>"><?= xclean($a['stu_name']) ?></a></td>
+                    <td><?= xclean($a['text']) ?></td>
+                    <td>
+                        <a class="btn small gray" href="<?= site_url('admin/contract_view.php?id=' . $a['id']) ?>">查看合同</a>
+                        <?php if ($a['type'] === '待签署' || $a['type'] === '过期' || $a['type'] === '将到期'): ?>
+                            <a class="btn small" href="<?= site_url('admin/contract_edit.php?from=' . $a['id']) ?>">续签</a>
+                        <?php endif; ?>
+                    </td>
+                </tr>
+            <?php endforeach; ?>
+        </table></div>
+        <?php if ($ctAlertCnt > 8): ?>
+            <div style="margin-top:6px"><a href="<?= site_url('admin/contract.php?st=2') ?>">查看全部 <?= $ctAlertCnt ?> 项 ›</a></div>
+        <?php endif; ?>
+    <?php endif; ?>
 </div>
 
 <div class="card">

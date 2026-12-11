@@ -10,6 +10,17 @@
 # 因此本文件只保留带模块保护的通用指令。
 # ============================================================
 
+# 签署存证快照（HTML）不允许被直接访问，必须走 admin/contract_snapshot.php 鉴权读取
+<FilesMatch "\.(html?|xml|txt|json|md)$">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
 # 拒绝所有脚本文件被访问/执行（防图片木马被解析）
 <FilesMatch "\.(php|php[0-9]|phtml|pht|phar|cgi|pl|asp|aspx|jsp|jspx|exe|dll|sh|bat|py|rb)$">
     <IfModule mod_authz_core.c>

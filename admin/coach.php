@@ -1,4 +1,4 @@
-﻿<?php
+<?php
 // 管理员教练管理 - 列表+新增/编辑表单+授课统计
 require_once __DIR__ . '/header.php';
 $pdo = db();
@@ -57,6 +57,7 @@ if ($act === 'add' || $act === 'edit') {
                 <div class="ctrl"><input type="tel" name="phone" id="phone" maxlength="11" required value="<?= xclean($coach['phone']) ?>" placeholder="11位手机号，作为教练登录账号">
                 <div class="hint">手机号将作为教练登录账号，必须 11 位手机号且不与其他教练重复</div></div>
             </div>
+<?= email_field_html($coach) ?>
             <div class="form-row">
                 <label>登录密码</label>
                 <div class="ctrl"><input type="text" name="login_pwd" id="login_pwd" maxlength="20" <?= $act==='add'?'required':'' ?> placeholder="<?= $act==='add' ? '必填，6-20位' : '留空则不修改，填则更新' ?>">
@@ -279,11 +280,11 @@ $monthEnd = date('Y-m-t 23:59:59');
     </form>
     <div class="table-wrap"><table class="grid">
         <tr>
-            <th>ID</th><th>姓名</th><th>头像</th><th>性别</th><th>年龄</th><th>级别</th><th>任职类型</th><th>擅长</th><th>电话</th>
+            <th>ID</th><th>姓名</th><th>头像</th><th>性别</th><th>年龄</th><th>级别</th><th>任职类型</th><th>擅长</th><th>电话</th><th>邮箱</th>
             <th>本月授课</th><th>学员数</th><th>状态</th><th>操作</th>
         </tr>
         <?php if (!$coaches): ?>
-            <tr><td colspan="13" style="color:#999;text-align:center">暂无教练</td></tr>
+            <tr><td colspan="14" style="color:#999;text-align:center">暂无教练</td></tr>
         <?php else: foreach ($coaches as $k):
             $cid = (int)$k['id'];
             // 教练归属匹配（含CSV多值列）
@@ -310,6 +311,7 @@ $monthEnd = date('Y-m-t 23:59:59');
                 <td><?php $jf = (string)(int)$k['job_type']; ?><a href="<?= $coaFilterUrl(['job_type' => $jobFilter === $jf ? null : $jf]) ?>" title="按此任职类型筛选（再点一次取消）" style="text-decoration:none"><?= coach_job_html($k['job_type']) ?></a></td>
                 <td><?= xclean($k['skill']) ?></td>
                 <td><?= xclean($k['phone']) ?></td>
+                <td><?php $em = trim((string)($k['email'] ?? '')); ?><?= $em === '' ? '<span style="color:#999" title="未登记邮箱，不会收到通知邮件">—</span>' : xclean($em) ?></td>
                 <td><a href="<?= site_url('admin/schedule.php?coach_id=' . $cid . '&status=1') ?>" title="查看该教练本月已完成的排课"><?= $teachCnt ?></a></td>
                 <td><a href="<?= site_url('admin/schedule.php?coach_id=' . $cid) ?>" title="查看该教练的全部排课（含学员名单）"><?= $stuCnt ?></a></td>
                 <td><span class="badge <?= $cls[$k['status']] ?? 'gray' ?>"><?= $statusMap[$k['status']] ?? '未知' ?></span></td>

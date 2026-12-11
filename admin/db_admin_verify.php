@@ -41,7 +41,10 @@ $leftMin = ($secCodeOk && !$viaTrust) ? max(1, (int)ceil($state['left'] / 60)) :
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <title>二次验证 - 数据库管理</title>
-<link rel="stylesheet" href="<?= site_url('static/css/common.css') ?>">
+<link rel="stylesheet" href="<?= asset_url('static/css/common.css') ?>">
+<link rel="icon" href="<?= site_url('static/img/favicon.ico') ?>" sizes="any">
+<link rel="icon" type="image/png" href="<?= site_url('static/img/favicon-32.png') ?>" sizes="32x32">
+<link rel="apple-touch-icon" href="<?= site_url('static/img/apple-touch-icon.png') ?>" sizes="180x180">
 <style>
 .dbmv-wrap { max-width: 460px; }
 .dbmv-wrap h1 { font-size: 19px; }
@@ -163,7 +166,7 @@ $leftMin = ($secCodeOk && !$viaTrust) ? max(1, (int)ceil($state['left'] / 60)) :
             <div class="form-row">
                 <label>信任设备</label>
                 <div class="ctrl">
-                    <label class="dbmv-ck"><input type="checkbox" name="trust" value="1"> 信任此设备 <?= DBM_TRUST_DAYS ?> 天（本机免重复验证）</label>
+                    <label class="dbmv-ck chk"><input type="checkbox" name="trust" value="1"> <span>信任此设备 <?= DBM_TRUST_DAYS ?> 天（本机免重复验证）</span></label>
                     <div class="dbmv-tip">共用电脑请勿勾选。危险 SQL、删除、回滚等敏感操作仍会要求临时验证。</div>
                 </div>
             </div>

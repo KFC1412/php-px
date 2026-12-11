@@ -18,12 +18,16 @@ CREATE TABLE IF NOT EXISTS student (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,         -- 主键
     name          TEXT    NOT NULL,                          -- 学员姓名
     phone         TEXT    NOT NULL UNIQUE,                   -- 手机号（唯一，作为登录账号）
+    email         TEXT    NOT NULL DEFAULT '',               -- 电子邮箱（接收通知邮件；空=不接收，不唯一）
     password      TEXT    NOT NULL,                          -- 密码哈希
     remain_lesson INTEGER NOT NULL DEFAULT 0,                -- 剩余课时（由触发器同步）
     status        INTEGER NOT NULL DEFAULT 1,                -- 状态：1启用 0禁用
     gender        INTEGER NOT NULL DEFAULT 0,                -- 性别：0未设置 1男 2女（学员可在个人资料自助填写）
     birthday      TEXT    NOT NULL DEFAULT '',               -- 出生日期 YYYY-MM-DD；⚠️ 年龄由它现算，不落库
     level         TEXT    NOT NULL DEFAULT '',               -- 级别（自由文本，如「初级」「提高班」）
+    guardian_name     TEXT NOT NULL DEFAULT '',              -- 监护人姓名（仅未成年学员填写，成年后自动清空）
+    guardian_relation TEXT NOT NULL DEFAULT '',              -- 与学员关系（父亲/母亲/祖父母等，仅未成年）
+    guardian_phone    TEXT NOT NULL DEFAULT '',              -- 监护人手机号（11 位，家长端登录用其一）
     created_at    TEXT    NOT NULL,                          -- 创建时间
     updated_at    TEXT    NOT NULL                           -- 更新时间（由触发器维护）
 );
@@ -36,6 +40,7 @@ CREATE TABLE IF NOT EXISTS coach (
     intro       TEXT    NOT NULL DEFAULT '',                 -- 个人简介
     skill       TEXT    NOT NULL DEFAULT '',                 -- 擅长项目
     phone       TEXT    NOT NULL DEFAULT '',                 -- 联系电话（登录账号）
+    email       TEXT    NOT NULL DEFAULT '',                 -- 电子邮箱（接收排课/结算通知；空=不接收，不唯一）
     password    TEXT    NOT NULL DEFAULT '',                 -- 登录密码（password_hash 哈希）
     hour_rate   REAL    NOT NULL DEFAULT 0,                  -- 课时费单价（元/课时，0=未设置，用于课酬结算）
     status       INTEGER NOT NULL DEFAULT 1,                 -- 状态：1在职 2休假 0停用
@@ -117,6 +122,8 @@ CREATE TABLE IF NOT EXISTS finance (
     remark      TEXT    NOT NULL DEFAULT '',                 -- 备注
     created_by  TEXT    NOT NULL DEFAULT '',                 -- 操作人
     created_at  TEXT    NOT NULL,                            -- 创建时间
+    contract_id INTEGER NOT NULL DEFAULT 0,                  -- 关联合同ID（0=散单，不归属合同）
+    lessons     INTEGER NOT NULL DEFAULT 0,                  -- 本次课时数（缴费为正、退费为负的绝对值）
     FOREIGN KEY (student_id) REFERENCES student(id)
 );
 
@@ -172,7 +179,7 @@ CREATE TABLE IF NOT EXISTS web_content (
     created_at TEXT    NOT NULL                             -- 创建时间
 );
 
--- ============ 12b. web_file 官网内容附件表 ============
+-- ============ 13. web_file 官网内容附件表 ============
 -- 公告等内容的附件。⚠️ 文件存 upload/files/：upload/.htaccess 只放行图片扩展名，
 -- 因此附件**无法被直链访问**，只能经 web_file.php 按 visible 鉴权后下载。
 CREATE TABLE IF NOT EXISTS web_file (
@@ -185,7 +192,7 @@ CREATE TABLE IF NOT EXISTS web_file (
     created_at TEXT    NOT NULL                              -- 上传时间
 );
 
--- ============ 13. message 在线留言表 ============
+-- ============ 14. message 在线留言表 ============
 CREATE TABLE IF NOT EXISTS message (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,            -- 主键
     name       TEXT    NOT NULL,                             -- 留言人姓名
@@ -196,7 +203,7 @@ CREATE TABLE IF NOT EXISTS message (
     created_at TEXT    NOT NULL                              -- 创建时间
 );
 
--- ============ 14. trial_book 体验课预约表 ============
+-- ============ 15. trial_book 体验课预约表 ============
 CREATE TABLE IF NOT EXISTS trial_book (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,            -- 主键
     name       TEXT    NOT NULL,                             -- 预约人姓名
@@ -209,7 +216,7 @@ CREATE TABLE IF NOT EXISTS trial_book (
     FOREIGN KEY (course_id) REFERENCES course(id)
 );
 
--- ============ 15. web_setting 网站基础信息配置表（键值对存储） ============
+-- ============ 16. web_setting 网站基础信息配置表（键值对存储） ============
 -- 存储站点名称、联系方式、SEO、备案号等可配置项
 CREATE TABLE IF NOT EXISTS web_setting (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,          -- 主键
@@ -219,7 +226,7 @@ CREATE TABLE IF NOT EXISTS web_setting (
     updated_at  TEXT    NOT NULL                            -- 最后修改时间
 );
 
--- ============ 16. coach_settle 教练课酬结算表 ============
+-- ============ 17. coach_settle 教练课酬结算表 ============
 -- 结算单是【快照】：生成时把当期课时数与单价一起存下来，
 -- 之后即使教练改单价、或排课被撤销，历史结算单金额也不变（重算需显式重新生成）。
 CREATE TABLE IF NOT EXISTS coach_settle (
@@ -237,7 +244,7 @@ CREATE TABLE IF NOT EXISTS coach_settle (
     FOREIGN KEY (coach_id) REFERENCES coach(id)
 );
 
--- ============ 17. schedule_template 批量排课模板表 ============
+-- ============ 18. schedule_template 批量排课模板表 ============
 -- 描述「每周几、几点、谁上、在哪上」的固定班次；按月一键展开生成 schedule 记录。
 -- weekdays 存 1~7（1=周一，7=周日）逗号分隔，如 '2,4,6' 表示周二/四/六。
 CREATE TABLE IF NOT EXISTS schedule_template (
@@ -261,7 +268,7 @@ CREATE TABLE IF NOT EXISTS schedule_template (
     FOREIGN KEY (course_id)  REFERENCES course(id)
 );
 
--- ============ 18. attendance 上课考勤签到表 ============
+-- ============ 19. attendance 上课考勤签到表 ============
 -- 一条 = 某次排课中某位学员的到场状态。schedule_id+student_id 唯一，重复签到只更新不新增。
 CREATE TABLE IF NOT EXISTS attendance (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,           -- 主键
@@ -276,7 +283,7 @@ CREATE TABLE IF NOT EXISTS attendance (
     FOREIGN KEY (student_id)  REFERENCES student(id)
 );
 
--- ============ 19. att_code_try 签到码尝试记录表 ============
+-- ============ 20. att_code_try 签到码尝试记录表 ============
 -- 学员用「6 位签到码」自助签到时的失败计数：同一节课同一学员一条，
 -- 连续错满 N 次即锁定一段时间，防止用脚本穷举 6 位数字。
 -- 签到成功或锁定窗口过期后清空。
@@ -290,50 +297,143 @@ CREATE TABLE IF NOT EXISTS att_code_try (
     UNIQUE (schedule_id, student_id)
 );
 
--- ============ Supabase 远程同步辅助表（lib/sync.php） ============
--- ⚠️ 这三张表存的是「同步状态」，不是业务数据。
---    刻意保持独立：现有业务表一列都不加，双向同步靠「行哈希 + 集合差」实现，
---    线上库升级因此零风险。对应云端结构见 db/supabase_schema.sql。
+-- ============ 21. contract_template 合同模板表 ============
+-- 合同正文模板：正文用 {{变量}} 占位，发起合同时渲染成快照落 contract.content，此后改模板不影响已发起合同。
+-- version 记录模板版本，老库启动时 lib/contract.php::contract_ensure_seed() 会自动升级内置模板。
+CREATE TABLE IF NOT EXISTS contract_template (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,           -- 主键
+    name       TEXT    NOT NULL,                            -- 模板名称（后台选择时显示）
+    version    TEXT    NOT NULL DEFAULT 'v1',               -- 模板版本号（如 v1.2；自动升级时比对）
+    content    TEXT    NOT NULL,                            -- 模板正文（支持 {{变量}} 占位）
+    status     INTEGER NOT NULL DEFAULT 1,                  -- 状态：1启用 0停用
+    created_at TEXT    NOT NULL,                            -- 创建时间
+    updated_at TEXT    NOT NULL DEFAULT ''                  -- 最后修改时间
+);
+
+-- ============ 22. contract 培训合同表 ============
+-- 一份合同一行：正文在发起时渲染成快照存 content；状态机 0待签署 → 1已签署待确认 → 2已生效，
+-- 任一阶段可 → 3已作废，全程只改状态、不物理删除。含签名图与个人信息，
+-- 刻意不纳入云端同步（sync_queue_table_list() 不含本表、也未挂变更捕获触发器）。
+CREATE TABLE IF NOT EXISTS contract (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,        -- 主键
+    no            TEXT    NOT NULL UNIQUE,                  -- 合同编号（HT+日期+序号，唯一）
+    student_id    INTEGER NOT NULL,                         -- 签约学员ID
+    template_id   INTEGER NOT NULL DEFAULT 0,               -- 使用的模板ID（0=模板已删，正文快照仍可查）
+    title         TEXT    NOT NULL,                         -- 合同标题
+    content       TEXT    NOT NULL,                         -- 正文快照（{{变量}} 渲染后的完整文本）
+    amount        REAL    NOT NULL DEFAULT 0,               -- 合同总额（元）
+    total_lesson  INTEGER NOT NULL DEFAULT 0,               -- 合同课时数
+    unit_price    REAL    NOT NULL DEFAULT 0,               -- 课时单价（元/课时）
+    status        INTEGER NOT NULL DEFAULT 0,               -- 状态：0待签署 1已签署待确认 2已生效 3已作废
+    is_minor      INTEGER NOT NULL DEFAULT 0,               -- 是否未成年合同：1是（监护人代签）0否
+    guardian_name     TEXT NOT NULL DEFAULT '',             -- 监护人姓名（仅未成年合同，成年合同留空）
+    guardian_relation TEXT NOT NULL DEFAULT '',             -- 与学员关系（父亲/母亲等）
+    guardian_phone    TEXT NOT NULL DEFAULT '',             -- 监护人手机号（签署时留档）
+    token         TEXT    NOT NULL UNIQUE,                  -- 签署令牌（32位十六进制，签署页凭它免登录）
+    expire_at     TEXT    NOT NULL DEFAULT '',              -- 签署截止日（当天23:59前有效，空=不限）
+    sign_name     TEXT    NOT NULL DEFAULT '',              -- 签署人姓名（未成年合同记监护人）
+    sign_image    TEXT    NOT NULL DEFAULT '',              -- 手写签名图路径 upload/sign/xxx.jpg（≤20KB）
+    sign_ip       TEXT    NOT NULL DEFAULT '',              -- 签署来源IP
+    sign_time     TEXT    NOT NULL DEFAULT '',              -- 签署时间
+    content_hash  TEXT    NOT NULL DEFAULT '',              -- 正文指纹 sha256（存证：校验正文是否被改动）
+    sign_ua       TEXT    NOT NULL DEFAULT '',              -- 签署设备 User-Agent（截 300 字）
+    sign_snapshot TEXT    NOT NULL DEFAULT '',              -- 签署存证快照路径 upload/contract/ct_*.html
+    confirm_by    TEXT    NOT NULL DEFAULT '',              -- 确认生效的操作人（管理员账号名）
+    confirm_time  TEXT    NOT NULL DEFAULT '',              -- 确认生效时间
+    void_reason   TEXT    NOT NULL DEFAULT '',              -- 作废原因
+    remark        TEXT    NOT NULL DEFAULT '',              -- 备注（教练/场地等补充说明）
+    created_by    TEXT    NOT NULL DEFAULT '',              -- 发起人（管理员账号名）
+    created_at    TEXT    NOT NULL,                         -- 发起时间
+    updated_at    TEXT    NOT NULL,                         -- 最后更新时间
+    FOREIGN KEY (student_id) REFERENCES student(id)
+);
+
+-- ============ 23. login_guard 登录失败计数表 ============
+-- 账号维度的登录限流：10 分钟内错 5 次锁 15 分钟、错满 10 次锁 60 分钟。
+-- 落库而不是只写 session，清 Cookie / 换 IP 都绕不过；登录成功即清空。
+CREATE TABLE IF NOT EXISTS login_guard (
+    scope      TEXT    NOT NULL,                            -- 端：admin后台 / student学员 / coach教练 / parent家长
+    account    TEXT    NOT NULL,                            -- 登录账号（后台用户名 / 手机号）
+    fail_count INTEGER NOT NULL DEFAULT 0,                  -- 本窗口内的连续失败次数
+    first_at   INTEGER NOT NULL DEFAULT 0,                  -- 本窗口首次失败时间（Unix 时间戳）
+    lock_until INTEGER NOT NULL DEFAULT 0,                  -- 锁定到期时间（Unix 时间戳，0=未锁）
+    PRIMARY KEY (scope, account)
+);
+
+-- ============ 24. sync_meta 同步元数据表 ============
+-- ⚠️ 下列 sync_* 表存的是「同步状态」，不是业务数据。现有业务表一列都不加，
+--    双向同步靠「行哈希 + 集合差」实现，线上库升级因此零风险。对应云端结构见 db/supabase_schema.sql。
+-- 每张参与同步的表一行，记录最近一次推送/拉取时间与行数、云端与本地计数快照。
 CREATE TABLE IF NOT EXISTS sync_meta (
-    tbl          TEXT PRIMARY KEY,                           -- 本地表名
-    sync_mode    TEXT    NOT NULL DEFAULT 'row',             -- row=逐行同步 count=只比总量
-    last_push_at TEXT    NOT NULL DEFAULT '',                -- 最近一次成功推送时间
-    last_pull_at TEXT    NOT NULL DEFAULT '',                -- 最近一次成功拉取时间
-    pushed_rows  INTEGER NOT NULL DEFAULT 0,                 -- 最近一次推送行数
-    pulled_rows  INTEGER NOT NULL DEFAULT 0,                 -- 最近一次拉取行数
-    cloud_cnt    INTEGER NOT NULL DEFAULT 0,                 -- 云端行数（快照）
-    local_cnt    INTEGER NOT NULL DEFAULT 0,                 -- 本地行数（快照）
-    checksum     TEXT    NOT NULL DEFAULT '',                -- 本地整表校验和
-    updated_at   TEXT    NOT NULL DEFAULT ''
+    tbl          TEXT PRIMARY KEY,                          -- 本地表名
+    sync_mode    TEXT    NOT NULL DEFAULT 'row',            -- row=逐行同步 count=只比总量
+    last_push_at TEXT    NOT NULL DEFAULT '',               -- 最近一次成功推送时间
+    last_pull_at TEXT    NOT NULL DEFAULT '',               -- 最近一次成功拉取时间
+    pushed_rows  INTEGER NOT NULL DEFAULT 0,                -- 最近一次推送行数
+    pulled_rows  INTEGER NOT NULL DEFAULT 0,                -- 最近一次拉取行数
+    cloud_cnt    INTEGER NOT NULL DEFAULT 0,                -- 云端行数（快照）
+    local_cnt    INTEGER NOT NULL DEFAULT 0,                -- 本地行数（快照）
+    checksum     TEXT    NOT NULL DEFAULT '',               -- 本地整表校验和
+    updated_at   TEXT    NOT NULL DEFAULT ''                -- 本行更新时间
 );
 
+-- ============ 25. sync_log 同步执行日志表 ============
+-- 每次推送/拉取/快照/冲突处理一行，后台「同步设置」页据此展示历史与失败原因。
 CREATE TABLE IF NOT EXISTS sync_log (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    direction  TEXT    NOT NULL,                             -- push/pull/bidirectional/snapshot/guard
-    started_at TEXT    NOT NULL,
-    ended_at   TEXT    NOT NULL DEFAULT '',
-    ok         INTEGER NOT NULL DEFAULT 0,                   -- 1=成功 0=失败
-    pushed     INTEGER NOT NULL DEFAULT 0,
-    pulled     INTEGER NOT NULL DEFAULT 0,
-    conflicts  INTEGER NOT NULL DEFAULT 0,
-    detail     TEXT    NOT NULL DEFAULT ''                   -- JSON 或人话摘要
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,           -- 主键
+    direction  TEXT    NOT NULL,                            -- 方向：push/pull/bidirectional/snapshot/guard
+    started_at TEXT    NOT NULL,                            -- 开始时间
+    ended_at   TEXT    NOT NULL DEFAULT '',                 -- 结束时间
+    ok         INTEGER NOT NULL DEFAULT 0,                  -- 结果：1成功 0失败
+    pushed     INTEGER NOT NULL DEFAULT 0,                  -- 本次推送行数
+    pulled     INTEGER NOT NULL DEFAULT 0,                  -- 本次拉取行数
+    conflicts  INTEGER NOT NULL DEFAULT 0,                  -- 本次发现的冲突数
+    detail     TEXT    NOT NULL DEFAULT ''                  -- 摘要（JSON 或人话说明，失败原因写这里）
 );
 
+-- ============ 26. sync_conflict 同步冲突记录表 ============
+-- 同一行本地与云端都改过时落一行，保留两侧快照供人工裁决；tbl+rid 唯一，同一行只留最新一次冲突。
 CREATE TABLE IF NOT EXISTS sync_conflict (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    tbl        TEXT    NOT NULL,                             -- 冲突所在表
-    rid        INTEGER NOT NULL,                             -- 冲突行 id
-    uid        TEXT    NOT NULL DEFAULT '',                  -- 云端 _uid（便于定位）
-    local_json TEXT    NOT NULL DEFAULT '',                  -- 服务器侧快照
-    cloud_json TEXT    NOT NULL DEFAULT '',                  -- 云端侧快照
-    local_time TEXT    NOT NULL DEFAULT '',
-    cloud_time TEXT    NOT NULL DEFAULT '',
-    resolution TEXT    NOT NULL DEFAULT 'pending',           -- pending/local_win/cloud_win/manual
-    created_at TEXT    NOT NULL,
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,           -- 主键
+    tbl        TEXT    NOT NULL,                            -- 冲突所在表
+    rid        INTEGER NOT NULL,                            -- 冲突行 id
+    uid        TEXT    NOT NULL DEFAULT '',                 -- 云端 _uid（便于在云端定位）
+    local_json TEXT    NOT NULL DEFAULT '',                 -- 本地侧行快照（JSON）
+    cloud_json TEXT    NOT NULL DEFAULT '',                 -- 云端侧行快照（JSON）
+    local_time TEXT    NOT NULL DEFAULT '',                 -- 本地侧最后修改时间
+    cloud_time TEXT    NOT NULL DEFAULT '',                 -- 云端侧最后修改时间
+    resolution TEXT    NOT NULL DEFAULT 'pending',           -- 裁决：pending待处理/local_win本地胜/cloud_win云端胜/manual人工
+    created_at TEXT    NOT NULL,                            -- 发现冲突时间
     UNIQUE (tbl, rid)
 );
 
+-- ============ 27. sync_queue 实时变更队列表 ============
+-- 与 config.php::sync_queue_ddl() 是同一份内容的两个真源，改一处必须同步另一处。
+-- 业务表一写，SQLite 就把「哪张表哪一行发生了什么」记进本表，
+-- 由 lib/sync.php::sync_flush_queue() 按表批量推到 Supabase，实现近实时同步。
+CREATE TABLE IF NOT EXISTS sync_queue (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,           -- 主键
+    tbl        TEXT    NOT NULL,                            -- 本地表名
+    rid        INTEGER NOT NULL,                            -- 行 id
+    op         TEXT    NOT NULL DEFAULT 'set',              -- 操作：set=新增或修改 del=已删除
+    created_at TEXT    NOT NULL DEFAULT '',                 -- 入队时间（北京时间）
+    tries      INTEGER NOT NULL DEFAULT 0,                  -- 推送失败重试次数
+    last_err   TEXT    NOT NULL DEFAULT '',                 -- 最近一次失败原因
+    UNIQUE (tbl, rid)                                        -- 同一行只留一条（UPSERT 覆盖）
+);
+
+-- ============ 28. sync_suppress 同步抑制标记表 ============
+-- 同步把云端数据回写本地时，先往这里插一行（同一事务内），让捕获触发器闭嘴，
+-- 避免「刚拉下来的数据立刻又推回云端」。tbl='*' 抑制所有表，也可只写具体表名。
+-- ⚠️ 必须是主库常驻表，不能是 TEMP 表：SQLite 禁止触发器引用 temp 库的对象，
+--    建在 TEMP 会让下面 48 个触发器全部求值失败、业务写入统统回滚。
+CREATE TABLE IF NOT EXISTS sync_suppress (
+    tbl  TEXT PRIMARY KEY,                                   -- 被抑制的表名（* = 全部）
+    ts   TEXT NOT NULL DEFAULT ''                            -- 抑制写入时间
+);
+
 -- ============ 索引（关联字段建立索引） ============
+-- 注意：本段位于全部 CREATE TABLE 之后，含 contract / sync_* 等后建表的索引。
 CREATE INDEX IF NOT EXISTS idx_schedule_student  ON schedule(student_id);
 CREATE INDEX IF NOT EXISTS idx_schedule_coach    ON schedule(coach_id);
 CREATE INDEX IF NOT EXISTS idx_schedule_court    ON schedule(court_id);
@@ -363,33 +463,17 @@ CREATE INDEX IF NOT EXISTS idx_att_schedule     ON attendance(schedule_id);
 CREATE INDEX IF NOT EXISTS idx_att_student      ON attendance(student_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_att_uniq  ON attendance(schedule_id, student_id);
 CREATE INDEX IF NOT EXISTS idx_sync_log_time  ON sync_log(started_at);
-
--- ============ 实时差异推送：变更队列表 + 变更捕获触发器 ============
--- 与 config.php::sync_queue_ddl() 是同一份内容的两个真源，改一处必须同步另一处。
--- 业务表一写，SQLite 就把「哪张表哪一行发生了什么」记进 sync_queue，
--- 由 lib/sync.php::sync_flush_queue() 按表批量推到 Supabase，实现近实时同步。
-CREATE TABLE IF NOT EXISTS sync_queue (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    tbl        TEXT    NOT NULL,                    -- 本地表名
-    rid        INTEGER NOT NULL,                    -- 行 id
-    op         TEXT    NOT NULL DEFAULT 'set',      -- set=新增或修改 del=已删除
-    created_at TEXT    NOT NULL DEFAULT '',         -- 入队时间（北京时间）
-    tries      INTEGER NOT NULL DEFAULT 0,          -- 推送失败重试次数
-    last_err   TEXT    NOT NULL DEFAULT '',         -- 最近一次失败原因
-    UNIQUE (tbl, rid)                                -- 同一行只留一条（UPSERT 覆盖）
-);
 CREATE INDEX IF NOT EXISTS idx_sync_queue_tbl ON sync_queue(tbl);
 
--- 同步抑制标记：同步把云端数据回写本地时，先往这里插一行（同一事务内），
--- 让捕获触发器闭嘴，避免「刚拉下来的数据立刻又推回云端」。
--- ⚠️ 必须是主库常驻表，不能是 TEMP 表：SQLite 禁止触发器引用 temp 库的对象，
---    建在 TEMP 会让下面 48 个触发器全部求值失败、业务写入统统回滚。
--- tbl='*' 表示抑制所有表的入队；也可以只写具体表名。
-CREATE TABLE IF NOT EXISTS sync_suppress (
-    tbl  TEXT PRIMARY KEY,
-    ts   TEXT NOT NULL DEFAULT ''
-);
+-- ============ 性能/安全补充索引（2026-12-10 补）============
+-- 组合索引按「最常见的筛选+排序」建，避免全表扫描；与 config.php::schema_core_ddl() 一一对应。
+CREATE INDEX IF NOT EXISTS idx_contract_stu_status ON contract(student_id, status);
+CREATE INDEX IF NOT EXISTS idx_finance_contract ON finance(contract_id);
+CREATE INDEX IF NOT EXISTS idx_finance_created ON finance(created_at);
+CREATE INDEX IF NOT EXISTS idx_notice_stu_read ON notice_user(student_id, is_read);
+CREATE INDEX IF NOT EXISTS idx_log_created ON lesson_log(created_at);
 
+-- ============ 触发器：实时同步变更捕获（写入 sync_queue） ============
 CREATE TRIGGER IF NOT EXISTS tr_syncq_student_ins
 AFTER INSERT ON student
 WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = 'student')

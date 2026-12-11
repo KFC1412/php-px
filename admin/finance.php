@@ -1,4 +1,4 @@
-﻿<?php
+<?php
 // 管理员财务管理 - 缴费录入/退费录入+按月统计+按教练/课程统计+欠费标记
 require_once __DIR__ . '/header.php';
 $pdo = db();
@@ -7,7 +7,26 @@ $act = $_GET['act'] ?? 'list';
 // 缴费/退费录入表单
 if ($act === 'pay' || $act === 'refund') {
     $presetStudent = (int)($_GET['student_id'] ?? 0);
+    $presetContract = (int)($_GET['contract_id'] ?? 0);
     $students = $pdo->query("SELECT id,name,phone,remain_lesson FROM student WHERE status=1 ORDER BY name ASC")->fetchAll();
+    // 可关联的合同：已签署待确认 / 已生效（未签的合同不该收钱）
+    require_once __DIR__ . '/../lib/contract.php';
+    $ctRows = $pdo->query("SELECT id,no,student_id,amount,total_lesson FROM contract
+        WHERE status IN (1,2) ORDER BY id DESC")->fetchAll();
+    $ctList = [];
+    foreach ($ctRows as $ct) {
+        $pd = contract_paid($pdo, (int)$ct['id']);
+        $ctList[] = [
+            'id'       => (int)$ct['id'],
+            'sid'      => (int)$ct['student_id'],
+            'no'       => (string)$ct['no'],
+            'amount'   => (float)$ct['amount'],
+            'lesson'   => (int)$ct['total_lesson'],
+            'paid'     => (float)$pd['net'],
+            'paidLes'  => (int)$pd['lessons'],
+        ];
+        if ($presetContract === (int)$ct['id']) { $presetStudent = (int)$ct['student_id']; }
+    }
     ?>
     <div class="card">
         <h2><?= $act === 'pay' ? '缴费录入' : '退费录入' ?></h2>
@@ -23,6 +42,20 @@ if ($act === 'pay' || $act === 'refund') {
                         <option value="<?= $s['id'] ?>" data-remain="<?= (int)$s['remain_lesson'] ?>" <?= $presetStudent===$s['id']?'selected':'' ?>><?= xclean($s['name']) ?> (<?= xclean($s['phone']) ?>，剩余<?= (int)$s['remain_lesson'] ?>课时)</option>
                     <?php endforeach; ?>
                 </select></div>
+            </div>
+            <div class="form-row">
+                <label>关联合同</label>
+                <div class="ctrl"><select name="contract_id" id="contract_id" onchange="fillFromContract()">
+                    <option value="0">不关联（散单）</option>
+                    <?php foreach ($ctList as $ct): ?>
+                        <option value="<?= $ct['id'] ?>" data-sid="<?= $ct['sid'] ?>"
+                                data-amount="<?= $ct['amount'] ?>" data-lesson="<?= $ct['lesson'] ?>"
+                                data-due="<?= max(0, round($ct['amount'] - $ct['paid'], 2)) ?>"
+                                data-due-les="<?= max(0, $ct['lesson'] - $ct['paidLes']) ?>"
+                                <?= $presetContract===$ct['id']?'selected':'' ?>><?= xclean($ct['no']) ?>（合同 ¥<?= number_format($ct['amount'],0) ?> / <?= $ct['lesson'] ?>课时，已收 ¥<?= number_format($ct['paid'],0) ?>）</option>
+                    <?php endforeach; ?>
+                </select>
+                <div style="color:#999;font-size:12px">选择合同后自动带出「待收金额 / 未缴课时」；选学员会过滤出该学员的合同</div></div>
             </div>
             <div class="form-row">
                 <label>金额(元)</label>
@@ -92,6 +125,42 @@ if ($act === 'pay' || $act === 'refund') {
         var el = document.getElementById(id);
         if (el) { el.addEventListener('input', calcUnit); el.addEventListener('change', calcUnit); }
     });
+
+    // 学员变化时，只保留该学员的合同可选（避免把 A 的钱记到 B 的合同上）
+    function filterContracts() {
+        var sid = document.getElementById('student_id').value;
+        var sel = document.getElementById('contract_id');
+        if (!sel) return;
+        var cur = sel.value;
+        var keep = false;
+        Array.prototype.forEach.call(sel.options, function (op) {
+            if (op.value === '0') return;
+            var ok = (sid === '' || op.getAttribute('data-sid') === sid);
+            op.hidden = !ok;
+            op.disabled = !ok;
+            if (ok && op.value === cur) keep = true;
+        });
+        if (!keep) { sel.value = '0'; }
+    }
+
+    // 选中合同 → 带出待收金额与未缴课时（缴费按待收填，退费留空让人自己填）
+    function fillFromContract() {
+        var sel = document.getElementById('contract_id');
+        if (!sel || sel.value === '0') return;
+        var op = sel.options[sel.selectedIndex];
+        var due = parseFloat(op.getAttribute('data-due'));
+        var dueLes = parseInt(op.getAttribute('data-due-les'));
+        if (FIN_ACT === 'pay') {
+            if (!isNaN(due) && due > 0) document.getElementById('amount').value = due.toFixed(2);
+            if (!isNaN(dueLes) && dueLes > 0) document.getElementById('lessons').value = dueLes;
+        }
+        calcUnit();
+    }
+
+    var stuSel = document.getElementById('student_id');
+    if (stuSel) { stuSel.addEventListener('change', function () { filterContracts(); calcUnit(); }); }
+    filterContracts();
+    if (document.getElementById('contract_id').value !== '0') { fillFromContract(); }
     calcUnit();
 
     function checkFin() {
@@ -101,6 +170,11 @@ if ($act === 'pay' || $act === 'refund') {
         if (!sid) { alert('请选择学员'); return false; }
         if (isNaN(amt) || amt <= 0) { alert('金额必须大于0'); return false; }
         if (isNaN(ls) || ls <= 0) { alert('课时数必须为正整数'); return false; }
+        var cs = document.getElementById('contract_id');
+        if (cs && cs.value !== '0') {
+            var op = cs.options[cs.selectedIndex];
+            if (op.getAttribute('data-sid') !== sid) { alert('所选合同不属于该学员，请重新选择'); return false; }
+        }
         return true;
     }
     </script>
@@ -126,11 +200,21 @@ $stmt = $pdo->prepare("SELECT COALESCE(SUM(amount),0) FROM finance WHERE type='�
 $stmt->execute([$monthStart, $monthEnd]);
 $monthRef = (float)$stmt->fetchColumn();
 
-// 财务记录列表
-$sql = "SELECT f.*, s.name AS stu_name, s.phone AS stu_phone FROM finance f LEFT JOIN student s ON f.student_id = s.id WHERE f.created_at BETWEEN ? AND ?";
+// 财务记录列表（带合同编号，方便对账时一眼看到这笔钱属于哪份合同）
+$sql = "SELECT f.*, s.name AS stu_name, s.phone AS stu_phone, ct.no AS ct_no
+        FROM finance f LEFT JOIN student s ON f.student_id = s.id
+        LEFT JOIN contract ct ON ct.id = f.contract_id
+        WHERE f.created_at BETWEEN ? AND ?";
 $params = [$monthStart, $monthEnd];
 if ($typeFilter !== '') { $sql .= " AND f.type=?"; $params[] = $typeFilter; }
-$sql .= " ORDER BY f.id DESC";
+$countSql = "SELECT COUNT(*) FROM finance f WHERE f.created_at BETWEEN ? AND ?";
+$countParams = [$monthStart, $monthEnd];
+if ($typeFilter !== '') { $countSql .= " AND f.type=?"; $countParams[] = $typeFilter; }
+$cs = $pdo->prepare($countSql);
+$cs->execute($countParams);
+$finTotal = (int)$cs->fetchColumn();
+list($finPage, $finPer, $finOffset) = page_ctx(30);
+$sql .= " ORDER BY f.id DESC LIMIT " . (int)$finPer . " OFFSET " . (int)$finOffset;
 $stmt = $pdo->prepare($sql);
 $stmt->execute($params);
 $list = $stmt->fetchAll();
@@ -221,9 +305,9 @@ $arrears = $pdo->query("SELECT id, name, phone, remain_lesson FROM student WHERE
 <div class="card">
     <h2>财务记录明细<?= $typeFilter !== '' ? '（仅' . xclean($typeFilter) . '）' : '' ?><?php if ($typeFilter !== ''): ?> <a class="more" href="<?= site_url('admin/finance.php?month=' . $monthGet) ?>">查看全部类型 ›</a><?php endif; ?></h2>
     <div class="table-wrap"><table class="grid">
-        <tr><th>ID</th><th>时间</th><th>学员</th><th>类型</th><th>方式</th><th>金额</th><th>操作人</th><th>备注</th></tr>
+        <tr><th>ID</th><th>时间</th><th>学员</th><th>类型</th><th>方式</th><th>金额</th><th>课时</th><th>关联合同</th><th>操作人</th><th>备注</th></tr>
         <?php if (!$list): ?>
-            <tr><td colspan="8" style="color:#999;text-align:center">本月无记录</td></tr>
+            <tr><td colspan="10" style="color:#999;text-align:center">本月无记录</td></tr>
         <?php else: foreach ($list as $r): ?>
             <tr>
                 <td><?= (int)$r['id'] ?></td>
@@ -232,10 +316,13 @@ $arrears = $pdo->query("SELECT id, name, phone, remain_lesson FROM student WHERE
                 <td><span class="badge <?= $r['type']=='缴费'?'green':'red' ?>"><?= xclean($r['type']) ?></span></td>
                 <td><?= xclean($r['pay_type']) ?></td>
                 <td class="<?= $r['type']=='缴费'?'hl-green':'hl-red' ?>">¥<?= number_format($r['amount'], 2) ?></td>
+                <td><?= (int)($r['lessons'] ?? 0) ?></td>
+                <td><?php if (!empty($r['ct_no'])): ?><a href="<?= site_url('admin/contract_view.php?id=' . (int)$r['contract_id']) ?>"><?= xclean($r['ct_no']) ?></a><?php else: ?><span style="color:#999">散单</span><?php endif; ?></td>
                 <td><?= xclean($r['created_by']) ?></td>
                 <td><?= xclean($r['remark']) ?></td>
             </tr>
         <?php endforeach; endif; ?>
     </table></div>
+    <?= pager_html($finTotal, $finPer, $finPage) ?>
 </div>
 <?php require __DIR__ . '/footer.php'; ?>

@@ -20,6 +20,8 @@ if ($act === 'info') {
     $gRaw     = v_post('gender', '', false);
     $birthday = trim(v_post('birthday', '', false));
     $level    = trim(v_post('level', '', false));
+    // 邮箱：本人可自助填写/修改（用于接收排课、请假审核等通知）；空=不接收
+    $email    = email_norm(v_post('email', '', false));
 
     $ok = ($gRaw === '' || v_in($gRaw, ['0', '1', '2']))
        && profile_birthday_ok($birthday)
@@ -28,15 +30,20 @@ if ($act === 'info') {
         header('Location: ' . site_url('coach/profile.php?msg=infoerr'));
         exit;
     }
+    if (!email_ok($email)) {
+        header('Location: ' . site_url('coach/profile.php?msg=infoemail'));
+        exit;
+    }
     $gender = $gRaw === '' ? GENDER_UNKNOWN : (int)$gRaw;
 
     $pdo = db();
-    $pdo->prepare("UPDATE coach SET gender=?, birthday=?, level=?, updated_at=? WHERE id=?")
-        ->execute([$gender, $birthday, $level, date('Y-m-d H:i:s'), $cch['id']]);
+    $pdo->prepare("UPDATE coach SET gender=?, birthday=?, level=?, email=?, updated_at=? WHERE id=?")
+        ->execute([$gender, $birthday, $level, $email, date('Y-m-d H:i:s'), $cch['id']]);
     log_operation('教练修改资料', '教练ID=' . $cch['id'] . ' 姓名=' . $cch['name']
         . ' 性别=' . gender_text($gender)
         . ' 出生日期=' . ($birthday === '' ? '未填' : $birthday)
-        . ' 级别=' . ($level === '' ? '未填' : $level));
+        . ' 级别=' . ($level === '' ? '未填' : $level)
+        . ' 邮箱=' . ($email === '' ? '未填' : $email));
     header('Location: ' . site_url('coach/profile.php?msg=infook'));
     exit;
 }
