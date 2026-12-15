@@ -18,6 +18,11 @@
  *    - 本文件只放纯函数，不直接输出 HTML，供后台 / 学员端 / 公开签署页共用。
  */
 
+// 合同正文要披露机构证照与监管账户，取值统一走 lib/legal.php。
+// ⚠️ 必须在这里主动加载：之前靠函数内 function_exists('legal_val') 兜底，
+//    而发起页/详情页都没引 legal.php，结果填了资质也只渲染出「未公示」。
+require_once __DIR__ . '/legal.php';
+
 // 合同状态：0待签署 1已签署待确认 2已生效 3已作废
 function contract_status_map(): array {
     return [0 => '待签署', 1 => '已签署待确认', 2 => '已生效', 3 => '已作废'];
@@ -160,7 +165,7 @@ function contract_vars(array $c, array $stu = []): array {
     $guardianClause = '';
     if ($isMinor) {
         $guardianClause = <<<TXT
-第十一条　未成年人特别约定
+第十二条　未成年人特别约定
 （一）乙方学员签署本合同时未满十八周岁，本合同由监护人{$gDesc}作为法定代理人代为阅读、理解并签署，签署行为视为学员与其法定代理人的共同意思表示。
 （二）监护人确认已充分了解培训内容、收费标准、退费规则及羽毛球运动风险，并已如实告知学员健康状况与既往病史。
 （三）学员在培训期间发生身体不适或者意外伤害的，甲方应当按本合同第七条立即处置并第一时间通知监护人（{$gTel}）。
@@ -175,6 +180,14 @@ TXT;
         'party_a'        => (string)(site_config('site_name') ?: '羽毛球培训中心'),
         'party_a_addr'   => (string)(site_config('contact_address') ?: ''),
         'party_a_phone'  => (string)(site_config('contact_phone') ?: ''),
+        // 资质与监管账户：合同正文必须披露，缺项落「未公示」而不是空白（见 lib/legal.php）
+        'party_a_license' => legal_val('license'),
+        'party_a_credit'  => legal_val('credit_code'),
+        'party_a_rep'     => legal_val('rep'),
+        'party_a_account' => legal_val('account'),
+        'party_a_bank'    => legal_val('bank'),
+        'party_a_insurance'  => legal_val('insurance', '未投保'),
+        'party_a_supervisor' => legal_val('supervisor', '属地体育行政部门'),
         'student_name'   => (string)($stu['name'] ?? ''),
         'student_phone'  => (string)($stu['phone'] ?? ''),
         'student_age'    => (string)(function_exists('age_text') ? age_text($stu['birthday'] ?? '') : ''),
@@ -200,8 +213,15 @@ TXT;
 
 /**
  * 默认合同模板（首次进入合同管理时自动入库一份）。
- * 正文口径与《羽毛球培训服务合同（修订稿）》一致：七日无理由退款、阶梯退费、
- * 预收费不超过 3 个月或 60 课时且单次不超过 5000 元。
+ * v1.3 口径（四川·成都）：
+ *   · 甲方披露办学许可证、统一社会信用代码、法定代表人、预收费监管账户；
+ *   · 一次性收费不超过 3 个月或 60 课时且不超过 5000 元，禁培训贷，必须开票；
+ *   · 退费按成都市预收费监管实施细则：开课前 5 个工作日全额退（扣不可退订费用），
+ *     开课后按已完成课时比例、15 个工作日内退；机构原因提前一个月告知并全额退剩余；
+ *   · 线下培训结束不晚于 20:30；班额 ≤35 人、人均 ≥5 ㎡；
+ *   · 不免责声明、个人信息与未成年人单独同意、知识产权、投诉渠道、电子签名效力。
+ * 之所以把旧的「90%/80% 阶梯退费」改掉：那是机构自定的折扣退费，低于成都细则
+ * 「按已完成课时比例扣除」的要求，属于对消费者不利的格式条款，有被认定无效的风险。
  */
 function contract_default_template(): string {
     return <<<'TXT'
@@ -210,29 +230,37 @@ function contract_default_template(): string {
 羽毛球培训服务合同
 
 甲方（培训机构）：{{party_a}}
+办学许可证号：{{party_a_license}}
+统一社会信用代码：{{party_a_credit}}
+法定代表人：{{party_a_rep}}
 办学地址：{{party_a_addr}}
 联系电话：{{party_a_phone}}
+预收费监管账户：{{party_a_account}}（{{party_a_bank}}）
 
 乙方（学员）：{{student_name}}
 联系电话：{{student_phone}}{{guardian_block}}
 
-根据《中华人民共和国民法典》《中华人民共和国未成年人保护法》《中华人民共和国个人信息保护法》《青少年体育培训行为规范》等规定，甲乙双方就学员参加甲方羽毛球培训服务事宜，在平等、自愿、公平、诚信的基础上协商一致，订立本合同。
+根据《中华人民共和国民法典》《中华人民共和国体育法》《中华人民共和国未成年人保护法》《中华人民共和国个人信息保护法》《中华人民共和国民办教育促进法》《校外培训行政处罚暂行办法》《青少年体育培训行为规范》《关于规范面向中小学生的非学科类校外培训的意见》（教监管〔2022〕4号）《成都市体育发展条例》以及成都市体育类校外培训现行监管规定，甲乙双方就学员参加甲方羽毛球培训服务事宜，在平等、自愿、公平、诚信的基础上协商一致，订立本合同。
 
 第一条　培训服务内容
-（一）课程项目：羽毛球培训；授课形式：线下。
+（一）课程项目：羽毛球培训（体育类非学科培训）；授课形式：线下。甲方不得在培训中安排任何学科类课程内容。
 （二）授课地点：{{court_name}}。
-（三）主教练：{{coach_name}}。
-（四）教学内容：握拍与挥拍、发球与接发球、高远球、吊球、杀球、网前技术、步法与体能训练、竞赛规则讲解等基础与进阶内容，具体进度以双方确认的教学计划为准。
+（三）主教练：{{coach_name}}。执教人员应持有下列证书之一：体育教练员职称证书、社会体育指导员技术等级证书、全国性单项体育协会颁发的体育技能等级证书、经人力资源和社会保障部确定的人才评价机构颁发的体育职业技能等级证书、教师资格证书；甲方应在办学场所公示执教人员姓名、照片与资质证书编号。
+（四）班额与场地：每班次学员不超过三十五人，超过十名学员的班次至少配备二名执教人员；羽毛球项目每班次人均培训面积不低于五平方米。开展属高危险性体育项目的培训时，每班次不超过二十人，并配备一名以上持有急救证书的救护人员。
+（五）从业人员审查：甲方按《青少年体育培训行为规范》第十六条对拟录用人员进行背景审查，查询是否具有性侵害、虐待、拐卖、暴力伤害等违法犯罪记录，不录用不适合从事青少年体育培训的人员，不聘用中小学、幼儿园在职教师。
+（六）教学内容：握拍与挥拍、发球与接发球、高远球、吊球、杀球、网前技术、步法与体能训练、竞赛规则讲解等基础与进阶内容，具体进度以双方确认的教学计划为准。
 
 第二条　课时、费用与支付
 （一）报名总课时{{total_lesson}}课时，单课时长{{lesson_minutes}}分钟，课程单价人民币{{unit_price}}元／课时。
-（二）课程总费用人民币{{amount}}元（大写：{{amount_cn}}），含课时费、场地费和基础教学器材使用费；教材、服装、球拍等个人用品由乙方自行购置，甲方不得强制搭售。
-（三）乙方按甲方公示的收费项目和标准支付，甲方收款后应当开具发票或者其他收费凭证。
-（四）依据《青少年体育培训行为规范》第十九条，甲方不得一次性收取或者以充值、次卡等形式变相收取时间跨度超过三个月或六十课时的费用，且单次收取费用不得超过人民币5000元。学员培训需求超出上述范围的，双方另行签订分期培训协议。
+（二）课程总费用人民币{{amount}}元（大写：{{amount_cn}}），含课时费、场地费和基础教学器材使用费；教材、服装、球拍等个人用品由乙方自行购置，甲方不得强制搭售或者指定购买渠道，不得在公示的收费项目和标准之外另行收取任何费用。
+（三）培训费应当缴入甲方在四川省校外培训机构信息管理平台备案的预收费监管专用账户：{{party_a_account}}（{{party_a_bank}}）。甲方不得使用其他账户或者个人账户收取培训费，不得通过微信、支付宝、现金等个人方式收款。
+（四）依据《青少年体育培训行为规范》第十九条及成都市非学科类校外培训预收费监管规定，甲方不得一次性收取或者以充值、次卡、代管、代存等形式变相收取时间跨度超过三个月或六十课时的费用，且单次收取费用不得超过人民币5000元；须使用《中小学生校外培训服务合同（示范文本）》。甲方不得使用"培训贷"等信贷方式收取培训费用，不得强制、诱导乙方使用消费贷款，不得在收费时捆绑贷款、保险等金融产品或者服务。
+（五）甲方收款后应当依法开具发票，发票内容按实际销售情况如实开具；不得以收款收据等"白条"代替发票，不得以举办者或者其他个人名义开具收付款凭证。
 
 第三条　培训期限与上课安排
 （一）培训期限自{{start_date}}起至{{end_date}}止，具体上课时间以双方确认的课表为准。
-（二）甲方因场地维修、赛事占用、教练安排等原因需要调整上课时间的，应当提前二十四小时通知乙方，并另行安排补课或者顺延。
+（二）线下培训结束时间不晚于二十时三十分，且不得与学员所在中小学校的教学时间相冲突。
+（三）甲方因场地维修、赛事占用、教练安排等原因需要调整上课时间的，应当提前二十四小时通知乙方，并另行安排补课或者顺延。
 
 第四条　请假、补课与考勤
 （一）学员因故不能按时上课的，乙方应当提前二十四小时向甲方请假；未请假缺席的，该课时视为已消耗。
@@ -240,41 +268,64 @@ function contract_default_template(): string {
 （三）甲方应当如实记录每次上课情况，考勤记录是计算剩余课时、办理退费的依据；甲方无正当理由拒不提供考勤记录的，以乙方主张的课时数为准。
 
 第五条　双方权利义务
-（一）甲方应当公示登记证书、收费标准、执教人员资质和投诉电话，保证场地、器材符合安全、消防、卫生标准。
-（二）甲方及其工作人员不得体罚或者变相体罚、辱骂学员，不得向学员出售含酒精饮料和烟草制品。
-（三）乙方应当如实告知学员的健康状况、既往病史及不适宜参加剧烈运动的情形，督促学员遵守课堂纪律。
-（四）学员故意或者过失损坏场地、器材的，由乙方照价赔偿。
+（一）甲方应当公示办学许可证、营业执照或者民办非企业单位登记证书、收费标准、执教人员资质、预收费监管账户和投诉电话，保证场地、器材符合安全、消防、卫生标准。
+（二）甲方及其工作人员不得体罚或者变相体罚、辱骂、歧视学员，不得向学员出售含酒精饮料和烟草制品，不得聘用中小学在职在岗教师从事培训活动。
+（三）甲方不得对升学、通过考试或者培训效果作出明示或者暗示的保证性承诺，不得以虚构原价、虚假折扣、虚假宣传等方式开展经营活动。
+（四）乙方应当如实告知学员的健康状况、既往病史及不适宜参加剧烈运动的情形，督促学员遵守课堂纪律。
+（五）学员故意或者过失损坏场地、器材的，由乙方照价赔偿；甲方对损害发生有过错的，相应减轻乙方责任。
 
 第六条　退费与课程转让
-（一）七日无理由退款。乙方自支付课程费用之日起七日内提出退费的，除乙方在订立本合同前已从甲方或者其他经营者处获得过相同培训服务外，甲方应当按未消耗课时全额退还相应费用，不扣减手续费；已经上过的课时按课程单价扣除。
-（二）开课七日后的退费。乙方因个人原因提出退费的：学员尚未开始上课的，甲方全额退还课程费用，已实际发生的教材、服装等费用凭票据据实扣除；已开始上课且剩余课时占报名总课时百分之五十以上的，甲方按剩余课时费用的百分之九十退还；剩余课时占报名总课时百分之五十及以下的，按剩余课时费用的百分之八十退还。剩余课时费用＝课程单价×剩余课时。
-（三）因甲方停课、终止经营、变更授课地点致乙方明显不便、未经乙方同意将培训服务转由第三方提供等甲方原因解除合同的，甲方应当全额退还剩余课时费用，并自解除之日起按全国银行间同业拆借中心公布的一年期贷款市场报价利率计付利息。
-（四）学员因伤病、残疾等身体健康原因不能继续参加培训的，凭二级以上医疗机构诊断证明，甲方应当按剩余课时全额退还费用。
-（五）甲方应当在收到书面退费申请之日起五个工作日内完成课时核对并告知退费金额，双方无异议的，在十个工作日内退款到账。
-（六）乙方可以将剩余课时转让给第三人一次，受让人应当符合相应课程的健康与年龄要求；甲方不得收取转让手续费。
+（一）课程开始前退费：乙方在课程开始前提出退费的，甲方应当在五个工作日内，扣除已订购且无法退订的专业训练器材、住宿、交通等必需费用后，将其余费用按原支付渠道一次性退还。
+（二）课程开始后退费：乙方在课程开始后提出退费的，按已完成课时的比例扣除相应费用及前款所述必需费用，其余费用应当在十五个工作日内按原支付渠道一次性退还。剩余课时费用＝课程单价×剩余课时。
+（三）因甲方原因解除：因甲方停课、终止经营、变更授课地点致乙方明显不便、未经乙方同意将培训服务转由第三方提供等甲方原因不能履行合同的，甲方应当提前一个月告知乙方，并全额退还剩余费用。
+（四）因伤病退费：学员因伤病、残疾等身体健康原因不能继续参加培训的，凭二级以上医疗机构诊断证明，甲方应当按剩余课时全额退还费用。
+（五）七日无理由退款（甲方自愿承诺，优于法定标准）：乙方自支付课程费用之日起七日内提出退费且未消耗课时的，甲方全额退还，不扣减任何手续费。
+（六）办理时限：甲方应当在收到书面退费申请之日起三个工作日内完成课时核对，并书面告知退费金额与计算方式；双方无异议后按本条第（一）（二）项时限退款。
+（七）乙方可以将剩余课时转让给第三人一次，受让人应当符合相应课程的健康与年龄要求；甲方不得收取转让手续费。
+（八）退费一律按原支付渠道退回，甲方不得以"转课时""换课程""赠品抵扣"等方式替代退款，不得设置不合理的退费条件。
 
 第七条　安全与风险告知
-（一）羽毛球运动存在肌肉拉伤、关节扭伤、跌倒碰撞、球拍误伤等风险，甲方已在签约前向乙方及学员告知。
+（一）羽毛球运动存在肌肉拉伤、关节扭伤、跌倒碰撞、球拍误伤等风险，甲方已在签约前向乙方及学员告知，并采取场地检查、热身指导、器材维护等安全保障措施。
 （二）学员患有心脏病、高血压、哮喘、癫痫等疾病，或者骨关节、脊柱有伤病史、近期接受过手术的，乙方应当在报名时书面告知。乙方隐瞒或者虚报健康状况的，由此造成的损害由乙方自行承担；甲方明知仍安排不适宜课程的，由甲方承担相应责任。
-（三）培训期间学员发生身体不适或者意外伤害的，甲方应当立即采取现场急救措施，及时通知乙方并协助送医。
-（四）因甲方场地、器材存在安全隐患，或者甲方及其工作人员故意、重大过失造成学员人身损害的，甲方依法承担赔偿责任，本合同的任何约定均不免除该责任。
+（三）培训期间学员发生身体不适或者意外伤害的，甲方应当立即采取现场急救措施，及时通知乙方并协助送医；甲方按规范配备急救药品器材与不少于一名持急救证书的人员。
+（四）甲方投保情况：{{party_a_insurance}}。甲方按《青少年体育培训行为规范》第二十八条投保经营场所责任险，并为学员投保人身意外险提供便利。
+（五）甲方在培训场所设置视频图像采集装置，采集与回放视频资料保存不少于九十日；首节课包含场地须知、健康报备、课堂纪律、运动损伤与应急处置等安全教育内容；每年至少组织一次意外突发状况处置演练，并建立极端天气停训机制。
+（六）因甲方场地、器材存在安全隐患，或者甲方及其工作人员故意、重大过失造成学员人身损害的，甲方依法承担赔偿责任。本合同任何条款均不免除甲方依法应当承担的人身损害赔偿责任，也不构成对甲方安全保障义务的减轻或者免除。
+（七）依据《中华人民共和国民法典》第一千一百九十九条、第一千二百条，学员在培训期间受到人身损害的，甲方未尽到教育、管理职责的，依法承担相应责任。
 
 第八条　个人信息与肖像使用
-（一）甲方收集的学员及监护人信息仅用于教学管理、安全保障、费用结算和应急处置，不得向第三方提供，法律另有规定或者取得单独同意的除外。
-（二）甲方将学员肖像、姓名、训练影像用于招生宣传的，应当事先取得乙方书面同意；乙方不同意的，甲方不得使用。
+（一）甲方处理学员及监护人个人信息，应当遵循合法、正当、必要和诚信原则，限于教学管理、安全保障、费用结算、应急处置以及依法向主管部门报送，不得超出上述范围处理，不得向第三方提供（法律另有规定或者取得单独同意的除外）。
+（二）学员未满十四周岁的，甲方处理其个人信息应当取得监护人单独同意，并遵守《儿童个人信息网络保护规定》。处理目的、方式、信息种类、保存期限及乙方权利，详见甲方公示的《个人信息保护政策》。
+（三）甲方将学员肖像、姓名、训练影像用于招生宣传的，应当事先取得乙方书面（含电子）单独同意；乙方不同意的，甲方不得使用。乙方有权随时撤回该同意，撤回不影响撤回前已进行的处理。
+（四）发生或者可能发生个人信息泄露、篡改、丢失的，甲方应当立即采取补救措施，并按规定告知乙方及主管部门。
 
-第九条　违约责任、合同解除与争议解决
+第九条　知识产权
+甲方开发的教学体系、课程大纲、训练视频、教材，其著作权归甲方或者相应权利人所有；乙方仅可为学员个人学习目的使用，不得复制、录制、传播或者用于商业用途。学员本人训练影像的著作权归属由双方另行约定。
+
+第十条　违约责任与合同解除
 （一）甲方未按约定提供培训服务，经乙方书面催告后七日内仍未改正的，乙方有权解除合同并要求退还剩余费用。
 （二）乙方逾期支付费用超过三十日的，甲方有权解除合同，按实际已消耗课时结算。
-（三）因本合同发生的争议，双方应当友好协商解决；协商不成的，任何一方可以向合同履行地（培训场所所在地）人民法院提起诉讼。
+（三）本合同中的格式条款，甲方已提请乙方注意与其有重大利害关系的内容，并应乙方要求作出说明；不合理地免除或者减轻甲方责任、加重乙方责任、排除乙方主要权利的条款无效。
 
-第十条　其他约定
-（一）本合同自双方签署（乙方在线签名、甲方确认）之日起生效，一式两份，双方各执一份，具有同等效力。
-（二）本合同未尽事宜，双方可以签订书面补充协议，补充协议与本合同具有同等效力。
-（三）甲方已提请乙方注意本合同中与乙方有重大利害关系的条款，并应乙方要求作出说明。
+第十一条　投诉、争议解决与其他
+（一）乙方对收费、退费、教学质量、安全问题有异议的，可以先向甲方投诉（电话：{{party_a_phone}}），甲方应当在三个工作日内答复；也可以向主管部门（{{party_a_supervisor}}）投诉，或者拨打12315、12345。
+（二）因本合同发生的争议，双方应当友好协商解决；协商不成的，任何一方可以向合同履行地（培训场所所在地）人民法院提起诉讼。
+（三）本合同自乙方（未成年人由监护人作为法定代理人）在线签名、甲方经办人签名并加盖公章之日起生效。依据《中华人民共和国电子签名法》第十四条，可靠的电子签名与手写签名或者盖章具有同等法律效力；双方均对合同文本摘要（SHA-256）、签署时间、签署设备信息予以留存。
+（四）本合同一式两份，双方各执一份，具有同等效力。未尽事宜可以签订书面补充协议，补充协议与本合同具有同等效力。
 {{guardian_clause}}
 TXT;
 }
+
+/**
+ * 默认模板版本号（升级判断与种子共用，改模板时只改这一处）
+ * v1.4（2026-12-14）：依据换为现行有效的《青少年体育培训行为规范》
+ *   （2026-11-01 施行、有效期 5 年），原《课外体育培训行为规范》已于 2024-12-14 失效；
+ *   同步补齐执教人员 6 类证书、背景审查、高危项目班额、视频留存 90 日、
+ *   急救与安保人员、极端天气熔断、年度演练等条款。
+ * v1.5（2026-12-14）：生效条件改为「乙方在线签名 + 甲方经办人签名盖章」，
+ *   原「甲方确认」只体现管理员点了一次按钮，不足以证明甲方签约主体意思表示。
+ */
+const CONTRACT_TPL_VER = 'v1.5';
 
 /** 首次使用时写入默认模板（幂等：只在模板表为空时插入） */
 function contract_ensure_seed(PDO $pdo): void {
@@ -282,24 +333,65 @@ function contract_ensure_seed(PDO $pdo): void {
     if ($cnt === 0) {
         $now = date('Y-m-d H:i:s');
         $pdo->prepare("INSERT INTO contract_template(name,version,content,status,created_at,updated_at) VALUES(?,?,?,1,?,?)")
-            ->execute(['羽毛球培训服务合同（标准版）', 'v1.2', contract_default_template(), $now, $now]);
+            ->execute(['羽毛球培训服务合同（标准版）', CONTRACT_TPL_VER, contract_default_template(), $now, $now]);
         return;
     }
-    // 老库升级一：v1.0 且正文里没有任何未成年人变量 → 说明还是系统自带的旧默认稿（没被人工改过），
-    // 直接升级为当前默认稿；只要管理员动过正文（或已含 guardian_clause）就一律不碰。
+    // 老库升级一：v1.0 是系统最初始的默认稿，一律升级为当前默认稿。
+    // ⚠️ 不再叠加「content 是否含 guardian_clause」判断：
+    //    那种判断在「管理员改过 v1.0 正文但忘了升级版本号」时仍会误覆盖；
+    //    而版本号本身就是「是否经过升级」的标记，纯版本号判断更可靠。
+    //    若管理员确实改过 v1.0 正文，应在保存时同步提升版本号。
     $row = $pdo->query("SELECT id, version, content FROM contract_template ORDER BY id LIMIT 1")->fetch();
-    if ($row && (string)$row['version'] === 'v1.0' && strpos((string)$row['content'], 'guardian_clause') === false) {
-        $pdo->prepare("UPDATE contract_template SET content=?, version='v1.2', updated_at=? WHERE id=?")
-            ->execute([contract_default_template(), date('Y-m-d H:i:s'), (int)$row['id']]);
+    if ($row && (string)$row['version'] === 'v1.0') {
+        $pdo->prepare("UPDATE contract_template SET content=?, version=?, updated_at=? WHERE id=?")
+            ->execute([contract_default_template(), CONTRACT_TPL_VER, date('Y-m-d H:i:s'), (int)$row['id']]);
         return;
     }
-    // 老库升级二：v1.1 的统一句已改由「第十一条 未成年人特别约定」承载，这里只替换那一句原文，
-    // 其余人工改动（改过的金额口径、加过的条款）全部保留。
+    // 老库升级二：v1.1 的统一句已改由「未成年人特别约定」承载，只替换那一句原文
     $pdo->exec("UPDATE contract_template
                    SET content = REPLACE(content, '乙方本人或者其法定代理人代为在线签名', '乙方在线签名'),
                        version = 'v1.2',
                        updated_at = '" . date('Y-m-d H:i:s') . "'
                  WHERE content LIKE '%乙方本人或者其法定代理人代为在线签名%'");
+    // 老库升级三（v1.2 → v1.3）：只看「版本仍是 v1.2 且退费条款还是旧默认稿」。
+    // 旧稿的 90%/80% 阶梯退费低于成都市细则「按已完成课时比例扣除」的要求，
+    // 属于对消费者不利的格式条款，必须换成合规口径；
+    // 管理员自行改过条款并升级过版本的，一律不动。
+    $row = $pdo->query("SELECT id, version, content FROM contract_template ORDER BY id LIMIT 1")->fetch();
+    if ($row && (string)$row['version'] === 'v1.2'
+        && strpos((string)$row['content'], '按剩余课时费用的百分之九十退还') !== false) {
+        $pdo->prepare("UPDATE contract_template SET content=?, version=?, updated_at=? WHERE id=?")
+            ->execute([contract_default_template(), CONTRACT_TPL_VER, date('Y-m-d H:i:s'), (int)$row['id']]);
+        return;
+    }
+    // 老库升级四（v1.3 → v1.4）：v1.3 引用了已失效的《课外体育培训行为规范》。
+    // 现行文件是国家体育总局《青少年体育培训行为规范》（2026-11-01 施行），
+    // 依据错误会直接影响合同效力判断，所以整篇换成 v1.4；管理员自建模板（不含该引用）不动。
+    $row = $pdo->query("SELECT id, version, content FROM contract_template ORDER BY id LIMIT 1")->fetch();
+    if ($row && in_array((string)$row['version'], ['v1.3'], true)
+        && strpos((string)$row['content'], '课外体育培训行为规范') !== false) {
+        $pdo->prepare("UPDATE contract_template SET content=?, version=?, updated_at=? WHERE id=?")
+            ->execute([contract_default_template(), CONTRACT_TPL_VER, date('Y-m-d H:i:s'), (int)$row['id']]);
+        return;
+    }
+    // 老库升级五（v1.4 补丁）：v1.4 初版未在开头列明《成都市体育发展条例》，同期补齐。
+    $row = $pdo->query("SELECT id, version, content FROM contract_template ORDER BY id LIMIT 1")->fetch();
+    if ($row && (string)$row['version'] === 'v1.4'
+        && strpos((string)$row['content'], '成都市体育发展条例') === false) {
+        $pdo->prepare("UPDATE contract_template SET content=?, version=?, updated_at=? WHERE id=?")
+            ->execute([contract_default_template(), CONTRACT_TPL_VER, date('Y-m-d H:i:s'), (int)$row['id']]);
+        return;
+    }
+    // 老库升级六（v1.4 → v1.5）：生效条件加入「甲方经办人签名」。
+    // 只替换那一句原文：管理员如果自己改过正文（不含这句）则一律不动。
+    $pdo->exec("UPDATE contract_template
+                   SET content = REPLACE(content,
+                         '本合同自双方签署（乙方在线签名、甲方确认）之日起生效。依据《中华人民共和国电子签名法》第十四条，可靠的电子签名与手写签名或者盖章具有同等法律效力；甲方对合同文本摘要（SHA-256）、签署时间、签署设备信息予以留存。',
+                         '本合同自乙方（未成年人由监护人作为法定代理人）在线签名、甲方经办人签名并加盖公章之日起生效。依据《中华人民共和国电子签名法》第十四条，可靠的电子签名与手写签名或者盖章具有同等法律效力；双方均对合同文本摘要（SHA-256）、签署时间、签署设备信息予以留存。'),
+                       version = '" . CONTRACT_TPL_VER . "',
+                       updated_at = '" . date('Y-m-d H:i:s') . "'
+                 WHERE version = 'v1.4'
+                   AND content LIKE '%本合同自双方签署（乙方在线签名、甲方确认）之日起生效%'");
 }
 
 /** 公开签署链接（家长手机直接打开，无需登录） */
@@ -315,9 +407,10 @@ function contract_expired(array $c): bool {
 
 /**
  * 保存 canvas 手写签名（data:image/png;base64,...），统一压成 20KB 以内的 JPEG。
- * 返回相对路径（upload/sign/xxx.jpg）；无有效图片时返回空串（按「仅实名签署」处理）。
+ * 返回相对路径（upload/sign/<prefix>_xxx.jpg）；无有效图片时返回空串（按「仅实名签署」处理）。
+ * $prefix：sign（乙方/学员）｜agency（甲方经办人）—— 同一目录下用前缀区分双方签名，便于归档核对。
  */
-function contract_sign_save(string $dataUrl): string {
+function contract_sign_save(string $dataUrl, string $prefix = 'sign'): string {
     if (!preg_match('#^data:image/(?:png|jpeg|jpg);base64,#i', $dataUrl, $m)) return '';
     $bin = base64_decode(substr($dataUrl, strlen($m[0])), true);
     if ($bin === false || strlen($bin) < 200) return '';
@@ -368,7 +461,9 @@ function contract_sign_save(string $dataUrl): string {
 
     $dir = UPLOAD_DIR . 'sign/';
     if (!is_dir($dir)) @mkdir($dir, 0755, true);
-    $name = 'sign_' . date('YmdHis') . '_' . bin2hex(random_bytes(4)) . '.jpg';
+    $prefix = preg_replace('/[^a-z]/', '', strtolower($prefix));
+    if ($prefix === '') $prefix = 'sign';
+    $name = $prefix . '_' . date('YmdHis') . '_' . bin2hex(random_bytes(4)) . '.jpg';
     if (@file_put_contents($dir . $name, $data) === false) return '';
     return 'upload/sign/' . $name;
 }
@@ -413,6 +508,78 @@ function contract_hash_ok(array $c): bool {
 }
 
 /**
+ * 合同的「展示状态」：在数据库 status 之外补一个「已过期」。
+ * 为什么不把 status 改成 4：合同到期不等于失效（未上完的课时仍要履约），
+ * 也不该由定时任务去翻状态（本机没有计划任务）。这里按 expire_at 现算，永远准确。
+ * @return array{key:string,text:string,cls:string} key: draft/pending/active/expired/void
+ */
+function contract_state(array $c): array {
+    $st = (int)($c['status'] ?? 0);
+    if ($st === 0) return ['key' => 'draft',  'text' => '待签署', 'cls' => 'orange'];
+    if ($st === 1) return ['key' => 'pending', 'text' => '已签署待确认', 'cls' => 'blue'];
+    if ($st === 3) return ['key' => 'void',   'text' => '已作废', 'cls' => 'gray'];
+    if ($st === 2) {
+        $exp = (string)($c['expire_at'] ?? '');
+        if ($exp !== '' && substr($exp, 0, 10) < date('Y-m-d')) {
+            return ['key' => 'expired', 'text' => '已到期', 'cls' => 'red'];
+        }
+        return ['key' => 'active', 'text' => '已生效', 'cls' => 'green'];
+    }
+    return ['key' => 'unknown', 'text' => '未知', 'cls' => 'gray'];
+}
+
+/**
+ * 某份合同已消耗的课时（= 归属该合同的负向流水绝对值）。
+ * 只有 lesson_log.contract_id 归属正确时才有意义，所以写入端必须走 contract_pick_for_lesson()。
+ */
+function contract_lesson_used(PDO $pdo, int $contractId): int {
+    if ($contractId <= 0) return 0;
+    $st = $pdo->prepare("SELECT COALESCE(-SUM(change_num),0) FROM lesson_log WHERE contract_id=? AND change_num<0");
+    $st->execute([$contractId]);
+    return (int)$st->fetchColumn();
+}
+
+/**
+ * 某份合同还剩多少课时（按「实缴课时 − 已消耗」算，不含其他合同与散单）。
+ * 实缴课时取 finance.lessons（缴费正、退费负），比 total_lesson 更贴近真实购买量。
+ */
+function contract_lesson_left(PDO $pdo, array $c): int {
+    $cid = (int)($c['id'] ?? 0);
+    if ($cid <= 0) return 0;
+    $paid = contract_paid($pdo, $cid);
+    $bought = (int)$paid['lessons'];
+    if ($bought === 0) $bought = (int)($c['total_lesson'] ?? 0);   // 还没录缴费时按合同课时估算
+    return $bought - contract_lesson_used($pdo, $cid);
+}
+
+/**
+ * 为一次课时消耗挑选归属合同（先进先出）。
+ * 规则：该学员「已生效(status=2)」的合同按 id 升序，取第一份「还剩课时 > 0」的；
+ *       一份都没有则返回 0（记作未归属，绝不硬塞给某份合同）。
+ * 为什么 FIFO 而不是按排课所选课程：课时是学员级预付费，先买的先用完才符合家长直觉，
+ * 也让「最早的合同先结清」这件事在账面上成立。
+ */
+function contract_pick_for_lesson(PDO $pdo, int $studentId): int {
+    if ($studentId <= 0) return 0;
+    $st = $pdo->prepare("SELECT * FROM contract WHERE student_id=? AND status=2 ORDER BY id ASC");
+    $st->execute([$studentId]);
+    foreach ($st->fetchAll() as $c) {
+        $left = contract_lesson_left($pdo, $c);
+        if ($left > 0) return (int)$c['id'];
+    }
+    return 0;
+}
+/**
+ * 甲方经办人是否已完成签名。
+ * 口径：姓名 + 手写签名图 + 时间三项都要有 —— 只有姓名没有笔迹，等于没签。
+ */
+function contract_agency_signed(array $c): bool {
+    return trim((string)($c['agency_sign_name'] ?? '')) !== ''
+        && trim((string)($c['agency_sign_image'] ?? '')) !== ''
+        && trim((string)($c['agency_sign_time'] ?? '')) !== '';
+}
+
+/**
  * 生成签署快照（HTML，只读存档）：签完那一刻的正文 + 签署要素一次性固化成文件。
  * 之后就算数据库被改、模板被换，翻出这个文件仍能看到"他当时签的是什么"。
  * 返回相对路径 upload/contract/xxx.html，失败返回空串。
@@ -433,6 +600,9 @@ function contract_snapshot_save(array $c, array $extra = []): string {
         '签署时间'   => $c['sign_time'] ?? '',
         '签署 IP'    => $c['sign_ip'] ?? '',
         '签署设备'   => $c['sign_ua'] ?? '',
+        '甲方经办人' => $c['agency_sign_name'] ?? '',
+        '经办人签名' => $c['agency_sign_image'] ?? '',
+        '经办人签名时间' => $c['agency_sign_time'] ?? '',
         '正文指纹'   => 'sha256:' . ($c['content_hash'] ?? ''),
         '快照生成'   => date('Y-m-d H:i:s') . '（' . ($extra['by'] ?? '系统') . '）',
     ];
@@ -534,17 +704,15 @@ function contract_alert_scan(PDO $pdo, int $days = 30, int $signDays = 3, int $l
                     'text' => '合同 ' . $left . ' 天后到期（' . substr($c['expire_at'], 0, 10) . '），可提前续签', 'weight' => 1 + $left];
             }
         }
-        // 合同课时不足
-        $total = (int)$c['total_lesson'];
-        if ($total > 0) {
-            $st = $pdo->prepare("SELECT COALESCE(SUM(change_num),0) FROM lesson_log WHERE student_id=?");
-            $st->execute([(int)$c['student_id']]);
-            $remain = (int)$st->fetchColumn();
-            if ($remain <= $lessonLeft) {
-                $list[] = ['type' => '课时不足', 'cls' => $remain <= 0 ? 'red' : 'orange', 'id' => (int)$c['id'], 'no' => $c['no'],
-                    'student_id' => (int)$c['student_id'], 'stu_name' => $c['stu_name'],
-                    'text' => '该生剩余课时 ' . $remain . ' 节（合同 ' . $total . ' 节），需提醒续费', 'weight' => $remain <= 0 ? 0 : 2 + $remain];
-            }
+        // 合同课时不足：按「本合同」口径算（实缴课时 − 本合同已消耗），
+        // 不再拿学员全局池余额去比单份合同的课时数 —— 一个人两份合同时那样会永远不报。
+        $leftLesson = contract_lesson_left($pdo, $c);
+        if ((int)$c['total_lesson'] > 0 && $leftLesson <= $lessonLeft) {
+            $used = contract_lesson_used($pdo, (int)$c['id']);
+            $list[] = ['type' => '课时不足', 'cls' => $leftLesson <= 0 ? 'red' : 'orange', 'id' => (int)$c['id'], 'no' => $c['no'],
+                'student_id' => (int)$c['student_id'], 'stu_name' => $c['stu_name'],
+                'text' => '本合同剩余 ' . $leftLesson . ' 课时（约定 ' . (int)$c['total_lesson'] . '、已用 ' . $used . '），需提醒续费',
+                'weight' => $leftLesson <= 0 ? 0 : 2 + $leftLesson];
         }
     }
     // 待签署超时

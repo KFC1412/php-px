@@ -123,10 +123,33 @@ function dbm_guard_grant(): void {
     ];
 }
 
+/**
+ * 强制关闭调试模式（二次验证失效时的安全联动）
+ * 放在 guard 文件里，确保所有涉及二次验证的页面都能调用到。
+ */
+if (!function_exists('debug_mode_force_off')) {
+    function debug_mode_force_off(string $reason = ''): void {
+        try {
+            $now = date('Y-m-d H:i:s');
+            db()->prepare("UPDATE web_setting SET sval='0', remark=?, updated_at=? WHERE skey='debug_mode'")
+                 ->execute(['二次验证失效自动关闭' . ($reason !== '' ? '(' . $reason . ')' : ''), $now]);
+            if (function_exists('log_operation')) {
+                log_operation('调试模式自动关闭', '二次验证失效（' . $reason . '），系统已强制关闭调试模式');
+            }
+        } catch (Throwable $e) {
+            // 联动写失败不中断业务；调试模式读侧仍 fail-closed 返回 false
+        }
+    }
+}
+
 // 撤销凭证（锁定）
 function dbm_guard_revoke(): void {
     start_session();
     unset($_SESSION['dbm_guard']);
+    // 安全联动：锁定二次验证时强制关闭调试模式
+    if (function_exists('debug_mode_force_off')) {
+        debug_mode_force_off('手动锁定');
+    }
 }
 
 // 查询凭证状态：['ok','reason','left','ttl','at','via']

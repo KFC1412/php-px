@@ -25,8 +25,14 @@ $cntToday->execute(array_merge($memPrm, [$today . '%'])); $todayNum = (int)$cntT
 $cntWeek = $pdo->prepare("SELECT COUNT(*) FROM schedule WHERE {$memSql} AND start_time>=? AND end_time<=? AND status<>3");
 $cntWeek->execute(array_merge($memPrm, [$weekStart . ' 00:00:00', $weekEnd])); $weekNum = (int)$cntWeek->fetchColumn();
 
-$cntMonth = $pdo->prepare("SELECT COUNT(*) FROM schedule WHERE {$memSql} AND start_time>=? AND end_time<=? AND status<>3");
-$cntMonth->execute(array_merge($memPrm, [$monthStart . ' 00:00:00', $monthEnd . ' 23:59:59'])); $monthNum = (int)$cntMonth->fetchColumn();
+// 本月「已完成课时」——必须与结算口径一致（admin/coach_settle_lib.php 只结算 status=1 的已上完课）。
+// 以前这里用 status<>3，把请假待审(2)、未上课(0)也算成课时，教练看到的数和结算单上的数永远不一样。
+$cntMonth = $pdo->prepare("SELECT COUNT(*) FROM schedule WHERE {$memSql} AND start_time>=? AND end_time<=? AND status=1");
+$cntMonth->execute(array_merge($memPrm, [$monthStart . ' 00:00:00', $monthEnd . ' 23:59:59'])); $monthDoneNum = (int)$cntMonth->fetchColumn();
+
+// 本月计划排课（含未上、请假待审，不含已取消）——只作参考，不参与结算
+$cntPlan = $pdo->prepare("SELECT COUNT(*) FROM schedule WHERE {$memSql} AND start_time>=? AND end_time<=? AND status<>3");
+$cntPlan->execute(array_merge($memPrm, [$monthStart . ' 00:00:00', $monthEnd . ' 23:59:59'])); $monthNum = (int)$cntPlan->fetchColumn();
 
 // 不同状态课次数
 $cntWait = $pdo->prepare("SELECT COUNT(*) FROM schedule WHERE {$memSql} AND status=0 AND start_time>?");
@@ -76,7 +82,10 @@ $stCls = [0 => 'orange', 1 => 'green', 2 => 'blue', 3 => 'gray', 4 => 'red'];
             <a class="stat-box green" href="<?= site_url('coach/my_schedule.php?month=' . date('Y-m')) ?>"><div class="num"><?= $weekNum ?></div><div class="lbl">本周排课</div></a>
         </div>
         <div class="stat-cell" style="width:16.66%">
-            <a class="stat-box orange" href="<?= site_url('coach/my_schedule.php?month=' . date('Y-m')) ?>"><div class="num"><?= $monthNum ?></div><div class="lbl">本月排课</div></a>
+            <a class="stat-box orange" href="<?= site_url('coach/my_schedule.php?month=' . date('Y-m') . '&status=1') ?>"><div class="num"><?= $monthDoneNum ?></div><div class="lbl">本月已完成</div></a>
+        </div>
+        <div class="stat-cell" style="width:16.66%">
+            <a class="stat-box" href="<?= site_url('coach/my_schedule.php?month=' . date('Y-m')) ?>"><div class="num"><?= $monthNum ?></div><div class="lbl">本月计划排课</div></a>
         </div>
         <div class="stat-cell" style="width:16.66%">
             <a class="stat-box red" href="<?= site_url('coach/my_schedule.php?month=' . date('Y-m') . '&status=0') ?>"><div class="num"><?= $waitNum ?></div><div class="lbl">待上课数</div></a>

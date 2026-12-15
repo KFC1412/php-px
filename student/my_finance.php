@@ -18,6 +18,14 @@ $refTotal->execute([$stu['id']]); $refSum = (float)$refTotal->fetchColumn();
 $st = $pdo->prepare("SELECT remain_lesson FROM student WHERE id=?");
 $st->execute([$stu['id']]);
 $remainNow = (int)$st->fetchColumn();
+
+// 退费申请进度：把「我提的退费到哪一步了」也放到这一页，
+// 否则家长只看到钱没到账，却不知道是在审批还是已经被驳回。
+$rq = $pdo->prepare("SELECT ra.*, c.no AS ct_no FROM refund_apply ra
+                     LEFT JOIN contract c ON ra.contract_id = c.id
+                     WHERE ra.student_id=? ORDER BY ra.id DESC LIMIT 20");
+$rq->execute([$stu['id']]);
+$refundList = $rq->fetchAll();
 ?>
 <!-- 相关页面：把缴费记录和课表/通知串起来，避免学员来回翻菜单 -->
 <div class="rel">
@@ -59,6 +67,35 @@ $remainNow = (int)$st->fetchColumn();
         <?php endforeach; endif; ?>
     </table></div>
 </div>
+
+<!-- ============ 退费申请进度 ============ -->
+<?php if ($refundList): ?>
+<div class="card">
+    <h2>退费申请进度</h2>
+    <div class="table-wrap"><table class="grid">
+        <tr><th>申请时间</th><th>金额 / 课时</th><th>合同</th><th>状态</th><th>说明</th></tr>
+        <?php
+        $rsMap = [0 => ['审批中', 'orange'], 1 => ['已退款', 'green'], 2 => ['未通过', 'red'], 3 => ['已撤销', 'gray']];
+        foreach ($refundList as $r):
+            $m = $rsMap[(int)$r['status']] ?? ['未知', 'gray'];
+        ?>
+            <tr>
+                <td><?= xclean($r['apply_at']) ?></td>
+                <td>¥<?= number_format((float)$r['amount'], 2) ?> / -<?= (int)$r['lessons'] ?> 课时</td>
+                <td><?= $r['ct_no'] ? xclean((string)$r['ct_no']) : '散单' ?></td>
+                <td><span class="badge <?= $m[1] ?>"><?= $m[0] ?></span></td>
+                <td style="font-size:13px;color:#555">
+                    <?= xclean((string)$r['reason']) ?>
+                    <?php if ((string)$r['audit_note'] !== ''): ?>
+                        <br><span style="color:#c62828">审批意见：<?= xclean((string)$r['audit_note']) ?></span>
+                    <?php endif; ?>
+                </td>
+            </tr>
+        <?php endforeach; ?>
+    </table></div>
+    <p style="color:#888;font-size:12px;margin-top:8px">退款到账以机构实际打款为准；审批通过后课时会同步扣减。</p>
+</div>
+<?php endif; ?>
 
 <!-- 单据预览弹窗 -->
 <div class="modal-mask" id="billModal" onclick="if(event.target===this)this.classList.remove('show')">

@@ -149,8 +149,7 @@ if ($id > 0) {
         </table></div>
         <div class="stat-foot">签到只记录到课情况，不影响课时扣减；课时在「结束上课」时消耗。已获准请假的学员不参与考勤。</div>
     </div>
-    <script src="<?= site_url('static/js/qrcode.js') ?>"></script>
-    <script src="<?= site_url('static/js/qr.js') ?>"></script>
+    <script src="<?= site_url('static/js/qr-pack.js') ?>"></script>
     <script>
     var SIGN_URL = <?= json_encode(att_sign_url($id), JSON_UNESCAPED_UNICODE) ?>;
     function showSignQr() {

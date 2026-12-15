@@ -12,8 +12,29 @@ $stMap = [0=>'待上课',1=>'已上完',2=>'请假待审',3=>'已取消',4=>'上
 $stCls = [0=>'orange',1=>'green',2=>'blue',3=>'gray',4=>'red'];
 
 // act=add 不再是独立页面：回到列表页并自动打开新增弹窗（支持 student_id 预选）
+// makeup_leave=<请假ID>：从「请假审核」点「安排补课」进来，预填该学员/教练/课程，保存后回写请假单
 $autoOpenAdd   = ($act === 'add');
 $presetStudent = (int)($_GET['student_id'] ?? 0);
+$makeupLeave   = (int)($_GET['makeup_leave'] ?? 0);
+$makeupInfo    = null;
+if ($makeupLeave > 0) {
+    $q = $pdo->prepare("SELECT la.*, s.course_id, s.coach_ids, s.coach_id, s.court_id, s.start_time, s.end_time,
+                               st.name AS stu_name
+                        FROM leave_apply la
+                        LEFT JOIN schedule s ON la.schedule_id = s.id
+                        LEFT JOIN student st ON la.student_id = st.id
+                        WHERE la.id=?");
+    $q->execute([$makeupLeave]);
+    $makeupInfo = $q->fetch() ?: null;
+    // 只有「已通过审核」的请假才谈得上补课
+    if ($makeupInfo && (int)$makeupInfo['audit_status'] === 1) {
+        $presetStudent = (int)$makeupInfo['student_id'];
+        $autoOpenAdd = true;
+    } else {
+        $makeupInfo = null;   // 不合格就当作普通新增，别误导管理员
+        $makeupLeave = 0;
+    }
+}
 
 // 编辑表单（独立页面，单选）
 if ($act === 'edit') {
@@ -312,6 +333,15 @@ $hasFilter = (bool)$filterTips;
         <form action="<?= site_url('admin/schedule_do.php') ?>" method="post" onsubmit="return checkSchedule()">
             <?= csrf_field() ?>
             <input type="hidden" name="act" value="add">
+            <?php if ($makeupLeave > 0): ?>
+                <input type="hidden" name="makeup_leave" value="<?= $makeupLeave ?>">
+                <div class="msg info" style="margin-bottom:8px">
+                    <b>正在安排补课</b>：<?= xclean((string)$makeupInfo['stu_name']) ?> 于
+                    <?= xclean((string)$makeupInfo['start_time']) ?> 的课已请假（第 <?= $makeupLeave ?> 号申请）。
+                    请选择补课时间；保存后会自动回写到该请假单并通知学员。<br>
+                    口径：请假当天不扣课时，<b>补课当天照常扣 1 课时</b>。
+                </div>
+            <?php endif; ?>
             <div class="form-row">
                 <label>学员</label>
                 <div class="ctrl">
@@ -334,7 +364,7 @@ $hasFilter = (bool)$filterTips;
                     <div id="coachList" style="max-height:120px;overflow-y:auto;border:1px solid #ddd;padding:4px;background:#fafafa">
                         <?php foreach ($coaches as $c): ?>
                             <label class="pick-item" data-key="<?= xclean($c['name']) ?> <?= coach_job_text((int)$c['job_type']) ?>" style="display:block;padding:3px 4px;cursor:pointer">
-                                <input type="checkbox" name="coach_id[]" value="<?= (int)$c['id'] ?>" onchange="updatePreview()">
+                                <input type="checkbox" name="coach_id[]" value="<?= (int)$c['id'] ?>" <?= ($makeupInfo && in_array((int)$c['id'], sched_id_list($makeupInfo, 'coach_ids', 'coach_id'), true)) ? 'checked' : '' ?> onchange="updatePreview()">
                                 <?= xclean($c['name']) ?><?= (int)$c['job_type'] > 0 ? '·' . xclean(coach_job_text((int)$c['job_type'])) : '' ?>
                             </label>
                         <?php endforeach; ?>
@@ -347,7 +377,7 @@ $hasFilter = (bool)$filterTips;
                 <div class="ctrl"><select name="court_id" id="court_id" required>
                     <option value="">请选择场地</option>
                     <?php foreach ($pdo->query("SELECT id,name FROM court WHERE status=1 ORDER BY name ASC") as $c): ?>
-                        <option value="<?= $c['id'] ?>"><?= xclean($c['name']) ?></option>
+                        <option value="<?= $c['id'] ?>" <?= ($makeupInfo && (int)$makeupInfo['court_id'] === (int)$c['id']) ? 'selected' : '' ?>><?= xclean($c['name']) ?></option>
                     <?php endforeach; ?>
                 </select></div>
             </div>
@@ -356,7 +386,7 @@ $hasFilter = (bool)$filterTips;
                 <div class="ctrl"><select name="course_id" id="course_id" required>
                     <option value="">请选择课程</option>
                     <?php foreach ($pdo->query("SELECT id,name,type,price FROM course ORDER BY name ASC") as $c): ?>
-                        <option value="<?= $c['id'] ?>"><?= xclean($c['name']) ?> (<?= xclean($c['type']) ?> ¥<?= number_format($c['price'],2) ?>)</option>
+                        <option value="<?= $c['id'] ?>" <?= ($makeupInfo && (int)$makeupInfo['course_id'] === (int)$c['id']) ? 'selected' : '' ?>><?= xclean($c['name']) ?> (<?= xclean($c['type']) ?> ¥<?= number_format($c['price'],2) ?>)</option>
                     <?php endforeach; ?>
                 </select></div>
             </div>

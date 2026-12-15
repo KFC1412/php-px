@@ -121,6 +121,26 @@ $st = $pdo->prepare("SELECT COUNT(*) FROM leave_apply WHERE created_at BETWEEN ?
 $st->execute([$rangeStart, $rangeEnd]);
 $leavePass = (int)$st->fetchColumn();
 
+// 实际签到率：把 attendance（签到真源）接进报表，不再只看排课状态。
+// 应到人次 = 本期「已上完」排课的学员数（多人班按 CSV 逐人计）；
+// 实到人次 = 这些排课里签到状态为出勤(1)/迟到(2) 的记录数。
+// 两者口径不同，所以与上面的「课程出勤率」并列展示，不互相替代。
+$attReal = null; $attArrive = 0; $attShould = 0;
+$st = $pdo->prepare("SELECT student_ids FROM schedule WHERE start_time BETWEEN ? AND ? AND status=1");
+$st->execute([$rangeStart, $rangeEnd]);
+foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $csv) {
+    $ids = array_filter(array_map('intval', explode(',', (string)$csv)));
+    $attShould += count(array_unique($ids));
+}
+if ($attShould > 0) {
+    $st = $pdo->prepare("SELECT COUNT(*) FROM attendance a JOIN schedule s ON a.schedule_id = s.id
+        WHERE s.start_time BETWEEN ? AND ? AND a.status IN (1,2)");
+    $st->execute([$rangeStart, $rangeEnd]);
+    $attArrive = (int)$st->fetchColumn();
+    if ($attArrive > $attShould) $attArrive = $attShould;   // 脏数据兜底，不出现 >100%
+    $attReal = round($attArrive / $attShould * 100, 1);
+}
+
 // 出勤率按月趋势
 $st = $pdo->prepare("SELECT substr(start_time,1,7) AS m,
         SUM(CASE WHEN status=1 THEN 1 ELSE 0 END) AS ok,
@@ -212,6 +232,9 @@ $rangeLabel = $fromMonth . ' ~ ' . $toMonth;
     <h2>经营报表</h2>
     <div class="btnbar" style="margin-top:0">
         <span style="color:#666;font-size:13px;margin-right:8px">统计区间：<b><?= xclean($rangeLabel) ?></b>（共 <?= $months ?> 个月）</span>
+        <a class="btn gray small" href="<?= site_url('admin/export.php?type=attendance&month=' . $toMonth) ?>">导出<?= xclean($toMonth) ?>签到明细 CSV</a>
+        <a class="btn gray small" href="<?= site_url('admin/export.php?type=finance&month=' . $toMonth) ?>">导出<?= xclean($toMonth) ?>财务流水 CSV</a>
+        <a class="btn gray small" href="<?= site_url('admin/export.php?type=lesson&month=' . $toMonth) ?>">导出<?= xclean($toMonth) ?>课时流水 CSV</a>
     </div>
     <form method="get">
         截止月份 <input type="month" name="to" value="<?= xclean($toMonth) ?>" style="width:auto;display:inline-block">
@@ -259,28 +282,35 @@ $rangeLabel = $fromMonth . ' ~ ' . $toMonth;
 </div>
 
 <div class="stat-row">
-    <div class="stat-cell" style="width:25%">
+    <div class="stat-cell" style="width:20%">
         <a class="stat-box purple" href="<?= site_url('admin/schedule.php?month=' . $toMonth . '&status=1') ?>">
             <div class="num"><?= $attendRate === null ? '—' : $attendRate . '%' ?></div>
             <div class="lbl">课程出勤率</div>
         </a>
         <div class="stat-foot">已完成 <?= $doneCnt ?> / 取消 <?= $cancelCnt ?></div>
     </div>
-    <div class="stat-cell" style="width:25%">
+    <div class="stat-cell" style="width:20%">
+        <a class="stat-box green" href="<?= site_url('coach/attendance.php?month=' . $toMonth) ?>">
+            <div class="num"><?= $attReal === null ? '—' : $attReal . '%' ?></div>
+            <div class="lbl">实际签到率</div>
+        </a>
+        <div class="stat-foot">实到 <?= $attArrive ?> / 应到 <?= $attShould ?> 人次</div>
+    </div>
+    <div class="stat-cell" style="width:20%">
         <a class="stat-box" href="<?= site_url('admin/lesson_log.php?month=' . $toMonth . '&type=续费') ?>">
             <div class="num"><?= chart_val($sumBuy) ?></div>
             <div class="lbl">本期新购课时</div>
         </a>
         <div class="stat-foot">人均 <b><?= $avgLesson ?></b> 课时</div>
     </div>
-    <div class="stat-cell" style="width:25%">
+    <div class="stat-cell" style="width:20%">
         <a class="stat-box" href="<?= site_url('admin/lesson_log.php?month=' . $toMonth . '&type=上课消耗') ?>">
             <div class="num"><?= $activeStu ?></div>
             <div class="lbl">本期活跃学员</div>
         </a>
         <div class="stat-foot">有过上课记录的学员数</div>
     </div>
-    <div class="stat-cell" style="width:25%">
+    <div class="stat-cell" style="width:20%">
         <a class="stat-box green" href="<?= site_url('admin/finance.php?month=' . $toMonth) ?>">
             <div class="num">¥<?= chart_val($avgUnit, 2) ?></div>
             <div class="lbl">平均单课时价</div>
@@ -312,7 +342,7 @@ $rangeLabel = $fromMonth . ' ~ ' . $toMonth;
     <?= chart_line($labels, [
         ['name' => '出勤率(%)', 'color' => '#1565c0', 'values' => $rateSeries],
     ], ['height' => 200]) ?>
-    <div style="color:#888;font-size:12px">口径：出勤率 = 已完成排课 ÷（已完成 + 已取消）。尚未开始或未标记的排课不计入分母；本期通过审核的请假共 <?= $leavePass ?> 次。</div>
+    <div style="color:#888;font-size:12px">口径：出勤率 = 已完成排课 ÷（已完成 + 已取消）。尚未开始或未标记的排课不计入分母；本期通过审核的请假共 <?= $leavePass ?> 次。实际签到率来自签到表，两者口径不同不可互换。</div>
 </div>
 
 <div class="card">
@@ -356,6 +386,7 @@ $rangeLabel = $fromMonth . ' ~ ' . $toMonth;
         <tr><td>本期缴费收入</td><td>统计区间内 <code>finance</code> 中 <code>type='缴费'</code> 的金额合计</td></tr>
         <tr><td>上课人次（消课）</td><td>统计区间内 <code>lesson_log</code> 中 <code>type='上课消耗'</code> 的扣减课时合计（每人每节课扣 1）</td></tr>
         <tr><td>课程出勤率</td><td>已完成排课 ÷（已完成 + 已取消）；未开始、未标记的排课不计入</td></tr>
+        <tr><td>实际签到率</td><td><code>attendance</code> 中出勤(1)+迟到(2) 的签到记录数 ÷ 本期「已上完」排课的应到人次（多人班逐人计）。与上一行口径不同：前者看课程是否正常开课，后者看学员是否真的到场</td></tr>
         <tr><td>本期新购课时</td><td>统计区间内 <code>lesson_log</code> 中 <code>type='续费'</code> 的增加课时合计</td></tr>
         <tr><td>平均单课时价</td><td>本期缴费金额 ÷ 本期新购课时；<b>客单价</b> = 本期缴费金额 ÷ 缴费笔数</td></tr>
         <tr><td>教练课时量</td><td>已完成排课数；一条排课含多位教练时每位各计 1 课时（同时授课算各自一节）</td></tr>

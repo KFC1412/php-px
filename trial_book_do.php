@@ -1,12 +1,20 @@
 <?php
 // 体验课预约处理 - 接收POST，写入trial_book表
 require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/legal.php';
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     header('Location: ' . site_url('trial_book.php'));
     exit;
 }
 csrf_check();
+
+// 同意条款：前端勾选只是防手滑，后端必须再判一次（未勾选一律不受理）
+// 体验课面向未成年人，另需监护人确认（未满18周岁由监护人代为提交）
+if (!legal_consent_ok() || !legal_guardian_ok()) {
+    header('Location: ' . site_url('trial_book.php?msg=agree'));
+    exit;
+}
 
 // 后端校验（规则见 lib/validator.php）
 $name = v_post('name');

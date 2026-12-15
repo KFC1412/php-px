@@ -46,6 +46,13 @@ $skill = v_post('skill');
 $phone = v_post('phone');
 $intro = v_post('intro');
 $status = v_post_int('status', 1);
+$canSignAgreement = v_post_int('can_sign_agreement', 0) === 1 ? 1 : 0;   // 是否可签署合作协议（管理员授权）
+// 容错：老库尚未升级（缺 can_sign_agreement 列）时，跳过该字段，保证教练信息仍能保存。
+// 正常情况下 config.php 的 SCHEMA_VER 自愈会补上该列，这里是双保险。
+try {
+    $coachCols = array_column($pdo->query("PRAGMA table_info(coach)")->fetchAll(), 'name');
+    $hasAuthCol = in_array('can_sign_agreement', $coachCols, true);
+} catch (Throwable $e) { $hasAuthCol = false; }
 $hourRate = round(v_post_float('hour_rate'), 2);   // 课时费单价（元/课时）
 $oldAvatar = v_post('old_avatar', '', false);
 $loginPwd  = v_post('login_pwd');   // 教练登录密码（可选）
@@ -73,12 +80,28 @@ if (!email_ok($email)) {
 }
 
 // 后端校验（规则见 lib/validator.php）
-if (!v_all([
-    v_name($name), v_len($skill, 2, 100), v_len($intro, 5, 500), v_len($phone, 0, 20),
-    v_between($hourRate, 0, 99999), v_in($status, [0, 1, 2]), $profileOk,
-])) {
-    header('Location: ' . site_url('admin/coach.php?act=' . ($id>0?'edit':'add') . '&id=' . $id . '&msg=err'));
-    exit;
+// 逐项判断并返回具体错误码，避免只提示"请检查输入"让用户无法定位问题字段。
+$backEdit = 'admin/coach.php?act=' . ($id > 0 ? 'edit' : 'add') . '&id=' . $id . '&msg=';
+if (!v_name($name)) {
+    header('Location: ' . site_url($backEdit . 'badname')); exit;
+}
+if (!v_len($skill, 2, 100)) {
+    header('Location: ' . site_url($backEdit . 'badskill')); exit;
+}
+if (!v_len($intro, 5, 500)) {
+    header('Location: ' . site_url($backEdit . 'badintro')); exit;
+}
+if (!v_len($phone, 0, 20)) {
+    header('Location: ' . site_url($backEdit . 'badphone')); exit;
+}
+if (!v_between($hourRate, 0, 99999)) {
+    header('Location: ' . site_url($backEdit . 'badrate')); exit;
+}
+if (!v_in($status, [0, 1, 2])) {
+    header('Location: ' . site_url($backEdit . 'badstatus')); exit;
+}
+if (!$profileOk) {
+    header('Location: ' . site_url($backEdit . 'badprofile')); exit;
 }
 
 // 处理头像：若勾选删除旧头像或上传新头像
@@ -133,12 +156,22 @@ try {
                 exit;
             }
             $hash = password_hash($loginPwd, PASSWORD_DEFAULT);
-            $stmt = $pdo->prepare("UPDATE coach SET name=?, avatar=?, intro=?, skill=?, phone=?, email=?, status=?, hour_rate=?, gender=?, birthday=?, level=?, job_type=?, password=?, updated_at=? WHERE id=?");
-            $stmt->execute([$name, $avatar, $intro, $skill, $phone, $email, $status, $hourRate, $gender, $birthday, $level, $jobType, $hash, $now, $id]);
+            if ($hasAuthCol) {
+                $stmt = $pdo->prepare("UPDATE coach SET name=?, avatar=?, intro=?, skill=?, phone=?, email=?, status=?, hour_rate=?, gender=?, birthday=?, level=?, job_type=?, password=?, can_sign_agreement=?, updated_at=? WHERE id=?");
+                $stmt->execute([$name, $avatar, $intro, $skill, $phone, $email, $status, $hourRate, $gender, $birthday, $level, $jobType, $hash, $canSignAgreement, $now, $id]);
+            } else {
+                $stmt = $pdo->prepare("UPDATE coach SET name=?, avatar=?, intro=?, skill=?, phone=?, email=?, status=?, hour_rate=?, gender=?, birthday=?, level=?, job_type=?, password=?, updated_at=? WHERE id=?");
+                $stmt->execute([$name, $avatar, $intro, $skill, $phone, $email, $status, $hourRate, $gender, $birthday, $level, $jobType, $hash, $now, $id]);
+            }
             log_operation('教练编辑(含改密)', '教练ID=' . $id . ' ' . $name);
         } else {
-            $stmt = $pdo->prepare("UPDATE coach SET name=?, avatar=?, intro=?, skill=?, phone=?, email=?, status=?, hour_rate=?, gender=?, birthday=?, level=?, job_type=?, updated_at=? WHERE id=?");
-            $stmt->execute([$name, $avatar, $intro, $skill, $phone, $email, $status, $hourRate, $gender, $birthday, $level, $jobType, $now, $id]);
+            if ($hasAuthCol) {
+                $stmt = $pdo->prepare("UPDATE coach SET name=?, avatar=?, intro=?, skill=?, phone=?, email=?, status=?, hour_rate=?, gender=?, birthday=?, level=?, job_type=?, can_sign_agreement=?, updated_at=? WHERE id=?");
+                $stmt->execute([$name, $avatar, $intro, $skill, $phone, $email, $status, $hourRate, $gender, $birthday, $level, $jobType, $canSignAgreement, $now, $id]);
+            } else {
+                $stmt = $pdo->prepare("UPDATE coach SET name=?, avatar=?, intro=?, skill=?, phone=?, email=?, status=?, hour_rate=?, gender=?, birthday=?, level=?, job_type=?, updated_at=? WHERE id=?");
+                $stmt->execute([$name, $avatar, $intro, $skill, $phone, $email, $status, $hourRate, $gender, $birthday, $level, $jobType, $now, $id]);
+            }
             log_operation('教练编辑', '教练ID=' . $id . ' ' . $name);
         }
     } else {
@@ -162,8 +195,13 @@ try {
             exit;
         }
         $hash = password_hash($loginPwd, PASSWORD_DEFAULT);
-        $stmt = $pdo->prepare("INSERT INTO coach(name,avatar,intro,skill,phone,email,password,status,hour_rate,gender,birthday,level,job_type,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
-        $stmt->execute([$name, $avatar, $intro, $skill, $phone, $email, $hash, $status, $hourRate, $gender, $birthday, $level, $jobType, $now, $now]);
+        if ($hasAuthCol) {
+            $stmt = $pdo->prepare("INSERT INTO coach(name,avatar,intro,skill,phone,email,password,status,hour_rate,gender,birthday,level,job_type,can_sign_agreement,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+            $stmt->execute([$name, $avatar, $intro, $skill, $phone, $email, $hash, $status, $hourRate, $gender, $birthday, $level, $jobType, $canSignAgreement, $now, $now]);
+        } else {
+            $stmt = $pdo->prepare("INSERT INTO coach(name,avatar,intro,skill,phone,email,password,status,hour_rate,gender,birthday,level,job_type,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+            $stmt->execute([$name, $avatar, $intro, $skill, $phone, $email, $hash, $status, $hourRate, $gender, $birthday, $level, $jobType, $now, $now]);
+        }
         log_operation('教练新增', '教练 ' . $name . ' ID=' . $pdo->lastInsertId() . ($email !== '' ? ' 邮箱=' . $email : ''));
     }
     header('Location: ' . site_url('admin/coach.php?msg=ok'));

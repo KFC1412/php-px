@@ -50,6 +50,10 @@ $msgHtml = $limit['ok']
         </div>
     </form>
     <?php endif; ?>
+    <!-- 返回前台首页：放在登录框下方，锁定状态下也可点击 -->
+    <div class="btnbar" style="margin-top:14px;text-align:center">
+        <a href="<?= site_url('index.php') ?>" class="btn gray" title="返回网站首页">返回首页</a>
+    </div>
     <div class="footer">羽毛球培训管理系统 · 后台管理 · <?= xclean(app_ver_text()) ?></div>
 </div>
 <script>

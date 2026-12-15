@@ -15,6 +15,10 @@ $allow = [
     'site_name', 'site_slogan', 'site_keywords', 'site_description',
     'contact_phone', 'contact_email', 'contact_qq', 'contact_wechat',
     'contact_address', 'business_hours', 'icp', 'copyright', 'logo_url',
+    // 资质与合规公示（合同/服务协议/收费公示/页脚共用一份，见 lib/legal.php）
+    'legal_license', 'legal_credit_code', 'legal_rep', 'legal_supervisor',
+    'legal_supervisor_phone', 'legal_complaint_phone', 'legal_account',
+    'legal_bank', 'legal_insurance', 'legal_terms_ver', 'legal_terms_date',
 ];
 // 字段长度限制（防止超长内容）
 $lenLimit = [
@@ -31,10 +35,28 @@ $lenLimit = [
     'icp'              => 50,
     'copyright'        => 200,
     'logo_url'         => 255,
+    'legal_license'    => 60,
+    'legal_credit_code'=> 30,
+    'legal_rep'        => 30,
+    'legal_supervisor' => 80,
+    'legal_supervisor_phone' => 40,
+    'legal_complaint_phone'  => 40,
+    'legal_account'    => 60,
+    'legal_bank'       => 80,
+    'legal_insurance'  => 80,
+    'legal_terms_ver'  => 20,
+    'legal_terms_date' => 20,
 ];
 $now = date('Y-m-d H:i:s');
 $cnt = 0;
 foreach ($allow as $k) {
+    // ⚠️ 只处理本次表单真正提交的字段。
+    // 配置页有「网站基础信息」和「资质与合规公示」两个独立表单，都 POST 到本文件；
+    // 之前无条件遍历 $allow 会把本次没提交的字段写成空字符串 ——
+    // 保存合规公示那一张表，就把站点名称、联系电话、ICP 备案号等 13 项全清空了。
+    if (!array_key_exists($k, $_POST)) {
+        continue;
+    }
     $v = v_post($k);
     // 长度校验
     if (!v_len($v, 0, $lenLimit[$k])) {

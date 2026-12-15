@@ -323,8 +323,7 @@ function checkLeave() {
 }
 </script>
 <!-- 二维码：前端本地生成（static/js/qrcode.js），不请求任何在线接口 -->
-<script src="<?= site_url('static/js/qrcode.js') ?>"></script>
-<script src="<?= site_url('static/js/qr.js') ?>"></script>
+<script src="<?= site_url('static/js/qr-pack.js') ?>"></script>
 <script>
 function qrPage(title, url) {
     qrCode.modal(title, url, {

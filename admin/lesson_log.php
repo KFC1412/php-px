@@ -14,7 +14,8 @@ $prevMonth = date('Y-m', strtotime($monthStart . ' -1 month'));
 $nextMonth = date('Y-m', strtotime($monthStart . ' +1 month'));
 $qTail = ($studentId > 0 ? '&student_id=' . $studentId : '') . ($typeFilter !== '' ? '&type=' . urlencode($typeFilter) : '');
 
-$sql = "SELECT ll.*, s.name AS stu_name, s.phone AS stu_phone, sc.start_time AS sched_time
+$sql = "SELECT ll.*, s.name AS stu_name, s.phone AS stu_phone, sc.start_time AS sched_time,
+               COUNT(*) OVER() AS __total
         FROM lesson_log ll
         LEFT JOIN student s ON ll.student_id = s.id
         LEFT JOIN schedule sc ON ll.schedule_id = sc.id
@@ -23,20 +24,25 @@ $params = [$monthStart, $monthEnd];
 if ($studentId > 0) { $sql .= " AND ll.student_id=?"; $params[] = $studentId; }
 if ($typeFilter !== '') { $sql .= " AND ll.type=?"; $params[] = $typeFilter; }
 
-// 先数总数再取当页：一个月的流水上千条，全量取会让页面明显发卡
-$countSql = "SELECT COUNT(*) FROM lesson_log ll WHERE ll.created_at BETWEEN ? AND ?";
-$countParams = [$monthStart, $monthEnd];
-if ($studentId > 0) { $countSql .= " AND ll.student_id=?"; $countParams[] = $studentId; }
-if ($typeFilter !== '') { $countSql .= " AND ll.type=?"; $countParams[] = $typeFilter; }
-$cs = $pdo->prepare($countSql);
-$cs->execute($countParams);
-$logTotal = (int)$cs->fetchColumn();
+// 总数与当页数据一次取回：COUNT(*) OVER() 是窗口函数（SQLite 3.28+）。
+// 以前是「先 COUNT 全表 + 再取页」两条 SQL，流水涨到几万行时第一条就是一次多余的全表扫。
 list($logPage, $logPer, $logOffset) = page_ctx(50);
 
 $sql .= " ORDER BY ll.id DESC LIMIT " . (int)$logPer . " OFFSET " . (int)$logOffset;
 $stmt = $pdo->prepare($sql);
 $stmt->execute($params);
 $list = $stmt->fetchAll();
+$logTotal = $list ? (int)$list[0]['__total'] : 0;
+if (!$list && $logPage > 1) {
+    // 页码越界时窗口函数拿不到行，退回一次 COUNT 让翻页条总数正确
+    $countSql = "SELECT COUNT(*) FROM lesson_log ll WHERE ll.created_at BETWEEN ? AND ?";
+    $countParams = [$monthStart, $monthEnd];
+    if ($studentId > 0) { $countSql .= " AND ll.student_id=?"; $countParams[] = $studentId; }
+    if ($typeFilter !== '') { $countSql .= " AND ll.type=?"; $countParams[] = $typeFilter; }
+    $cs = $pdo->prepare($countSql);
+    $cs->execute($countParams);
+    $logTotal = (int)$cs->fetchColumn();
+}
 
 // 学员下拉
 $students = $pdo->query("SELECT id,name FROM student ORDER BY name ASC")->fetchAll();
@@ -78,6 +84,7 @@ if ($studentId > 0) {
         <button type="submit" class="small">查询</button>
         <a class="btn gray small" style="margin-left:6px" href="<?= site_url('admin/lesson_log.php?month=' . $prevMonth . $qTail) ?>">‹ 上月</a>
         <a class="btn gray small" href="<?= site_url('admin/lesson_log.php?month=' . $nextMonth . $qTail) ?>">下月 ›</a>
+        <a class="btn gray small" href="<?= site_url('admin/export.php?type=lesson&month=' . $monthGet) ?>">导出本月 CSV</a>
     </form>
     <div class="table-wrap"><table class="grid">
         <tr><th>ID</th><th>时间</th><th>学员</th><th>关联排课</th><th>类型</th><th>变动</th><th>操作人</th><th>备注</th></tr>

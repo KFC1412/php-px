@@ -3,6 +3,8 @@
 // 状态：0待上课 1已上完 2请假待审 3已取消 4上课中
 // 归属校验：当前教练须在该排课的 coach_ids（或旧数据 coach_id）中
 require_once __DIR__ . '/../auth.php';
+// 合同归属（扣课时落 contract_id）用 contract_pick_for_lesson()
+require_once __DIR__ . '/../lib/contract.php';
 require_coach_login();
 $pdo = db();
 $cch = current_coach();
@@ -71,9 +73,10 @@ if ($act === 'end') {
     try {
         $pdo->prepare("UPDATE schedule SET status=1, updated_at=? WHERE id=?")->execute([date('Y-m-d H:i:s'), $id]);
         // 每位需扣课时的学员写入课时消耗流水（change_num=-1，触发器自动同步remain_lesson）
-        $ins = $pdo->prepare("INSERT INTO lesson_log(student_id,schedule_id,change_num,type,remark,created_by,created_at) VALUES(?,?,-1,'上课消耗','教练结束上课',?,?)");
+        $ins = $pdo->prepare("INSERT INTO lesson_log(student_id,schedule_id,contract_id,change_num,type,remark,created_by,created_at) VALUES(?,?,?,-1,'上课消耗','教练结束上课',?,?)");
         foreach ($chargeList as $sid) {
-            $ins->execute([$sid, $id, '教练:' . $cch['name'], date('Y-m-d H:i:s')]);
+            // 合同归属：有效合同先进先出，归不了记 0（未归属）
+            $ins->execute([$sid, $id, contract_pick_for_lesson($pdo, (int)$sid), '教练:' . $cch['name'], date('Y-m-d H:i:s')]);
         }
         $pdo->commit();
     } catch (PDOException $e) {

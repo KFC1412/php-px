@@ -299,7 +299,7 @@ if ($act === 'add') {
             </div>
         </form>
     </div>
-    <script src="<?= site_url('static/js/profile.js') ?>"></script>
+    <!-- profile.js 已在上方引入，此处不再重复请求 -->
     <script>
     function checkStu() {
         var n = document.getElementById('name').value.trim();
@@ -372,6 +372,7 @@ $stuFilterUrl = function (array $over) use ($stuQ): string {
     <h2>学员管理</h2>
 <?= msg_html('admin.student.list') ?>
     <div class="btnbar"><a href="<?= site_url('admin/student.php?act=add') ?>" class="btn">开通学员账号</a>
+        <a href="<?= site_url('admin/export.php?type=student') ?>" class="btn gray small">导出学员名册 CSV</a>
     <a href="<?= site_url('admin/student_do.php?act=export&' . http_build_query($_GET) . '&csrf_token=' . csrf_token()) ?>" class="btn gray">导出CSV</a>
     </div>
     <?php if ($stuHasFilter): ?>

@@ -13,20 +13,125 @@ $act = v_get('act', '');
 if ($act === 'confirm') {
     csrf_check_get();
     $id = v_get_int('id');
-    $stmt = $pdo->prepare("SELECT * FROM contract WHERE id=?");
+    $stmt = $pdo->prepare("SELECT c.*, s.name AS stu_name FROM contract c LEFT JOIN student s ON s.id=c.student_id WHERE c.id=?");
     $stmt->execute([$id]);
     $c = $stmt->fetch();
     if (!$c || (int)$c['status'] !== 1) {
         header('Location: ' . site_url('admin/contract.php?msg=err'));
         exit;
     }
+    // 合同是双方行为：乙方签了、甲方经办人没签字，就不能生效。
+    // 先让管理员去详情页签经办人签名（那里有手写区并会存证），不要在这里直接放行。
+    if (!contract_agency_signed($c)) {
+        header('Location: ' . site_url('admin/contract_view.php?id=' . $id . '&msg=needagency'));
+        exit;
+    }
     $now = date('Y-m-d H:i:s');
     $pdo->prepare("UPDATE contract SET status=2, confirm_by=?, confirm_time=?, updated_at=? WHERE id=? AND status=1")
         ->execute([$operator, $now, $now, $id]);
+    // 生效时再生成一次快照：此时双方签名（乙方笔迹 + 甲方经办人笔迹）都已落库，归档才完整
+    $c['confirm_by']   = $operator;
+    $c['confirm_time'] = $now;
+    $snap = contract_snapshot_save($c, ['by' => '确认生效 ' . $operator]);
+    if ($snap !== '') {
+        $pdo->prepare("UPDATE contract SET sign_snapshot=? WHERE id=?")->execute([$snap, $id]);
+    }
     notice_to_student((int)$c['student_id'], '培训合同已生效',
         '您签署的《' . $c['title'] . '》（编号 ' . $c['no'] . '）已由机构确认盖章，合同正式生效。可在「我的合同」中查看。', true);
-    log_operation('合同确认生效', '合同ID=' . $id . ' 编号=' . $c['no']);
+    log_operation('合同确认生效', '合同ID=' . $id . ' 编号=' . $c['no'] . ' 甲方经办人=' . $c['agency_sign_name']);
     header('Location: ' . site_url('admin/contract.php?msg=confirmok'));
+    exit;
+}
+
+// ---------- 一键续签：复制一份新合同（待签），周期顺延 ----------
+// 为什么是"复制"而不是"延期原合同"：原合同是双方签过字、有指纹和存证的证据，
+// 改它的日期等于篡改证据。续签必须生成新合同，老合同原样留档。
+if ($act === 'renew') {
+    csrf_check_get();
+    $id = v_get_int('id');
+    $stmt = $pdo->prepare("SELECT c.*, s.name AS stu_name FROM contract c LEFT JOIN student s ON s.id=c.student_id WHERE c.id=?");
+    $stmt->execute([$id]);
+    $c = $stmt->fetch();
+    if (!$c) { header('Location: ' . site_url('admin/contract.php?msg=err')); exit; }
+    // 只有已签署（1）或已生效（2）的合同才谈得上续签；待签的先把这份签掉
+    if (!in_array((int)$c['status'], [1, 2], true)) {
+        header('Location: ' . site_url('admin/contract_view.php?id=' . $id . '&msg=renewstate'));
+        exit;
+    }
+    $stu = $pdo->prepare("SELECT * FROM student WHERE id=?");
+    $stu->execute([(int)$c['student_id']]);
+    $stuRow = $stu->fetch() ?: [];
+
+    // 周期顺延：新合同从老合同结束日的次日开始，时长与老合同一致（按天差算）
+    $oldStart = substr((string)$c['start_date'], 0, 10);
+    $oldEnd   = substr((string)$c['end_date'], 0, 10);
+    $days = 365;
+    if ($oldStart !== '' && $oldEnd !== '' && strtotime($oldEnd) > strtotime($oldStart)) {
+        $days = (int)round((strtotime($oldEnd) - strtotime($oldStart)) / 86400) + 1;
+    }
+    $newStart = $oldEnd !== '' ? date('Y-m-d', strtotime($oldEnd . ' +1 day')) : date('Y-m-d');
+    $newEnd   = date('Y-m-d', strtotime($newStart . ' +' . ($days - 1) . ' days'));
+
+    // 正文用**当前模板**重渲染：条款会升级（本项目模板已多次升版），续签不该套用旧条款
+    $tplRow = $pdo->query("SELECT content FROM contract_template ORDER BY id DESC LIMIT 1")->fetch();
+    $tpl = $tplRow ? (string)$tplRow['content'] : (string)$c['content'];
+
+    $data = [
+        'title'             => (string)$c['title'],
+        'amount'            => (float)$c['amount'],
+        'total_lesson'      => (int)$c['total_lesson'],
+        'unit_price'        => (float)$c['unit_price'],
+        'lesson_minutes'    => (int)($c['lesson_minutes'] ?? 0),
+        'start_date'        => $newStart,
+        'end_date'          => $newEnd,
+        'coach_name'        => (string)$c['coach_name'],
+        'court_name'        => (string)$c['court_name'],
+        'is_minor'          => (int)$c['is_minor'],
+        'guardian_name'     => (string)$c['guardian_name'],
+        'guardian_relation' => (string)$c['guardian_relation'],
+        'guardian_phone'    => (string)$c['guardian_phone'],
+    ];
+    $varsBase = contract_vars($data, $stuRow);
+
+    $now = date('Y-m-d H:i:s');
+    $newId = 0; $newNo = ''; $newToken = '';
+    for ($try = 0; $try < 5 && $newId === 0; $try++) {
+        $newNo    = contract_no_next($pdo, $try);
+        $newToken = contract_token_new();
+        $vars = $varsBase;
+        $vars['contract_no'] = $newNo;
+        $text = contract_render($tpl, $vars);
+        $hash = contract_hash([
+            'no' => $newNo, 'student_id' => (int)$c['student_id'],
+            'amount' => $data['amount'], 'total_lesson' => $data['total_lesson'], 'content' => $text,
+        ]);
+        try {
+            $pdo->prepare("INSERT INTO contract(no,student_id,template_id,title,content,amount,total_lesson,unit_price,
+                    is_minor,guardian_name,guardian_relation,guardian_phone,status,token,expire_at,remark,created_by,created_at,updated_at,
+                    content_hash,template_ver,lesson_minutes,start_date,end_date)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?)")
+                ->execute([$newNo, (int)$c['student_id'], (int)$c['template_id'], $data['title'], $text,
+                    $data['amount'], $data['total_lesson'], $data['unit_price'],
+                    $data['is_minor'], $data['guardian_name'], $data['guardian_relation'], $data['guardian_phone'],
+                    $newToken, date('Y-m-d 23:59:59', strtotime('+7 days')),
+                    '续签自 ' . $c['no'], $operator, $now, $now,
+                    $hash, CONTRACT_TPL_VER, $data['lesson_minutes'], $newStart, $newEnd]);
+            $newId = (int)$pdo->lastInsertId();
+        } catch (PDOException $e) {
+            if (strpos($e->getMessage(), 'UNIQUE') === false) {
+                header('Location: ' . site_url('admin/contract_view.php?id=' . $id . '&msg=renewerr'));
+                exit;
+            }
+        }
+    }
+    if ($newId === 0) {
+        header('Location: ' . site_url('admin/contract_view.php?id=' . $id . '&msg=renewerr'));
+        exit;
+    }
+
+    log_operation('合同续签', '原合同=' . $c['no'] . "(ID={$id}) → 新合同={$newNo}(ID={$newId}) 学员=" . (string)$c['stu_name']
+        . ' 周期=' . $newStart . '~' . $newEnd . ' 课时=' . $data['total_lesson']);
+    header('Location: ' . site_url('admin/contract_view.php?id=' . $newId . '&msg=renewok'));
     exit;
 }
 
@@ -118,6 +223,17 @@ if ($startDate !== '' && $endDate !== '' && $endDate < $startDate) {
     exit;
 }
 
+// 价格口径闭环：合同总额必须等于「单价 × 课时」，允许 1 元以内四舍五入差。
+// 以前三个字段各校验各的范围，20 课时 0 元的合同也能入库存档，
+// 结算、退费、开票全都没法核对。要给优惠就改单价（或单独记减免），不要动总额。
+if ($unitPrice > 0 || $amount > 0) {
+    $expect = round($unitPrice * $totalLesson, 2);
+    if (abs($amount - $expect) > 1.00) {
+        header('Location: ' . $back('price'));
+        exit;
+    }
+}
+
 // 未成年人合同：监护人姓名/关系/电话三项必填（签署页与正文都依赖它）
 // 发起页没填或只填了一部分时，先回落到「学员档案 → 监护人」——档案里登记过就不必重复录入。
 if ($isMinor === 1) {
@@ -175,13 +291,16 @@ for ($try = 0; $try < 5 && $newId === 0; $try++) {
         'amount' => $amount, 'total_lesson' => $totalLesson, 'content' => $text,
     ]);
     try {
+        // template_ver / lesson_minutes 一并落库：条款版本可追溯，课时长可被排课与结算核对
         $stmt = $pdo->prepare("INSERT INTO contract(no,student_id,template_id,title,content,amount,total_lesson,unit_price,
                                                     is_minor,guardian_name,guardian_relation,guardian_phone,
-                                                    status,token,expire_at,remark,created_by,created_at,updated_at,content_hash)
-                               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?)");
+                                                    status,token,expire_at,remark,created_by,created_at,updated_at,content_hash,
+                                                    template_ver,lesson_minutes,start_date,end_date)
+                               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?)");
         $stmt->execute([$no, $studentId, $templateId, $title, $text, $amount, $totalLesson, $unitPrice,
                         $isMinor, $gName, $gRel, $gTel,
-                        $token, $expireAt, $remark, $operator, $now, $now, $hash]);
+                        $token, $expireAt, $remark, $operator, $now, $now, $hash,
+                        CONTRACT_TPL_VER, $minutes, $startDate, $endDate]);
         $newId = (int)$pdo->lastInsertId();
     } catch (PDOException $e) {
         // 唯一索引冲突（编号或令牌撞车）→ 换号重试；其他错误直接失败

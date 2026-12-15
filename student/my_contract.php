@@ -12,7 +12,10 @@ $qs->execute([(int)($stu['id'] ?? 0)]);
 $me = $qs->fetch();
 if (!is_array($me)) $me = ['id' => (int)($stu['id'] ?? 0), 'name' => '', 'phone' => '', 'birthday' => '', 'guardian_name' => '', 'guardian_relation' => '', 'guardian_phone' => ''];
 
-$stmt = $pdo->prepare("SELECT * FROM contract WHERE student_id=? ORDER BY id DESC");
+// 学员端只展示与自己业务相关的合同：作废的排到最后（仍可见，便于回查），
+// 其余按「生效中 → 待签 → 已到期」的优先级排序，避免最新一条作废合同顶在首行。
+$stmt = $pdo->prepare("SELECT * FROM contract WHERE student_id=?
+    ORDER BY CASE WHEN status=3 THEN 3 WHEN status=0 THEN 1 WHEN status=1 THEN 2 ELSE 0 END ASC, id DESC");
 $stmt->execute([$stu['id']]);
 $list = $stmt->fetchAll();
 
@@ -68,7 +71,7 @@ require __DIR__ . '/header.php';
                 <td><?= xclean($c['title']) ?>
                     <?php if ((int)($c['is_minor'] ?? 0) === 1): ?><span class="badge orange">未成年·需监护人签署</span><?php endif; ?></td>
                 <td><?= $c['amount'] > 0 ? '¥' . number_format((float)$c['amount'], 2) : '—' ?> / <?= (int)$c['total_lesson'] ?>课时</td>
-                <td><span class="badge <?= contract_status_cls($cst) ?>"><?= xclean($statusMap[$cst] ?? '') ?></span></td>
+                <td><?php $cs = contract_state($c); ?><span class="badge <?= $cs['cls'] ?>"><?= xclean($cs['text']) ?></span></td>
                 <td><?= xclean($c['created_at']) ?></td>
                 <td><?= $c['sign_time'] !== '' ? xclean($c['sign_time']) : '—' ?></td>
                 <td class="nowrap">
@@ -83,8 +86,8 @@ require __DIR__ . '/header.php';
     </table></div>
 
     <p style="color:#888;font-size:12px;margin-top:10px">
-        合同由机构发起。未满 18 周岁的学员，合同由监护人（法定代理人）代为阅读并签署；签署后进入「待机构确认」，
-        机构盖章确认后合同正式生效，可下载或打印留存。
+        合同由机构发起。未满 18 周岁的学员，合同由监护人（法定代理人）代为阅读并签署；签署后进入「待甲方签署」，
+        机构经办人签名并加盖公章后合同正式生效，可下载或打印留存。
     </p>
 </div>
 <?php require __DIR__ . '/footer.php'; ?>

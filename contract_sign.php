@@ -36,6 +36,10 @@ if (!$c) {
 
 $statusMap = contract_status_map();
 $signImg = $c && $c['sign_image'] !== '' ? site_url($c['sign_image']) : '';
+// 甲方经办人签名（乙方签完后由机构在后台签；未签时页面明确写「待甲方签署」）
+$agencyImg  = ($c && trim((string)($c['agency_sign_image'] ?? '')) !== '') ? site_url($c['agency_sign_image']) : '';
+$agencyName = $c ? trim((string)($c['agency_sign_name'] ?? '')) : '';
+$agencyAt   = $c ? trim((string)($c['agency_sign_time'] ?? '')) : '';
 $title = $c ? (string)$c['title'] : '培训合同签署';
 // 未成年人合同：签署人应为监护人（法定代理人），成年合同为学员本人
 $isMinor  = $c ? (int)($c['is_minor'] ?? 0) === 1 : false;
@@ -193,7 +197,7 @@ body { background: #f5f5f5; }
                             </label>
                         </div>
                         <div class="msg info" style="font-size:12px">
-                            提示：本合同支持在线签署。提交后合同进入「待机构确认」，机构盖章确认后正式生效。
+                            提示：本合同支持在线签署。提交后合同进入「待甲方签署」，机构经办人签名并加盖公章后正式生效。
                         </div>
                         <button type="submit" class="sign-submit">确认签署</button>
                     </form>
@@ -210,11 +214,18 @@ body { background: #f5f5f5; }
                             签署人：<?= xclean($c['sign_name'] ?: '—') ?><br>
                         <?php endif; ?>
                         签署时间：<?= xclean($c['sign_time'] ?: '—') ?><br>
-                        甲方确认：<?= $c['confirm_by'] !== '' ? xclean($c['confirm_by']) . '　' . xclean($c['confirm_time']) : '待确认' ?>
+                        甲方盖章确认：<?= $c['confirm_by'] !== '' ? xclean($c['confirm_by']) . '　' . xclean($c['confirm_time']) : '待确认' ?>
                     </div>
                     <?php if ($signImg !== ''): ?>
                         <div><?= $isMinor ? '监护人签名：' : '学员签名：' ?><img class="signed-img" src="<?= xclean($signImg) ?>" alt="签名"></div>
                     <?php endif; ?>
+                    <div style="margin-top:10px">
+                        <b>甲方经办人：</b><?= $agencyName !== '' ? xclean($agencyName) : '待甲方签署' ?>
+                        <?php if ($agencyAt !== ''): ?>　<span style="color:#888"><?= xclean($agencyAt) ?></span><?php endif; ?>
+                        <?php if ($agencyImg !== ''): ?>
+                            <img class="signed-img" src="<?= xclean($agencyImg) ?>" alt="甲方经办人签名">
+                        <?php endif; ?>
+                    </div>
                     <div class="btnbar">
                         <button type="button" onclick="window.print()">打印 / 另存为 PDF</button>
                     </div>

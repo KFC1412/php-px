@@ -168,11 +168,11 @@ function api_dashboard() {
     // 学员总数
     $sc = $pdo->query("SELECT COUNT(*) FROM student WHERE status=1")->fetchColumn();
 
-    // 本月收入
-    $inc = $pdo->query("SELECT COALESCE(SUM(amount),0) FROM finance WHERE type='缴费' AND date(pay_time) LIKE '{$month}%'")->fetchColumn();
+    // 本月收入（finance 表的时间列是 created_at，不是 pay_time）
+    $inc = $pdo->query("SELECT COALESCE(SUM(amount),0) FROM finance WHERE type='缴费' AND date(created_at) LIKE '{$month}%'")->fetchColumn();
 
     // 本月支出（退费）
-    $exp = $pdo->query("SELECT COALESCE(SUM(amount),0) FROM finance WHERE type='退费' AND date(pay_time) LIKE '{$month}%'")->fetchColumn();
+    $exp = $pdo->query("SELECT COALESCE(SUM(amount),0) FROM finance WHERE type='退费' AND date(created_at) LIKE '{$month}%'")->fetchColumn();
 
     // 今日出勤率
     $attT = $pdo->query("SELECT COUNT(*) FROM attendance a JOIN schedule s ON a.schedule_id=s.id WHERE date(s.start_time)='{$today}'")->fetchColumn();
@@ -189,7 +189,7 @@ function api_dashboard() {
     $trend = [];
     for ($i = 6; $i >= 0; $i--) {
         $d = date('Y-m-d', strtotime("-{$i} days"));
-        $v = $pdo->query("SELECT COALESCE(SUM(amount),0) FROM finance WHERE type='缴费' AND date(pay_time)='{$d}'")->fetchColumn();
+        $v = $pdo->query("SELECT COALESCE(SUM(amount),0) FROM finance WHERE type='缴费' AND date(created_at)='{$d}'")->fetchColumn();
         $trend[] = ['date' => $d, 'income' => (float)$v];
     }
 
@@ -270,17 +270,20 @@ function api_schedules() {
     $date  = $_GET['date'] ?? date('Y-m-d');
     $date2 = $_GET['date2'] ?? '';
 
-    // 按角色过滤
+    // 按角色过滤。⚠️ 真实结构里 coach_ids / student_ids 是逗号分隔 CSV（不是 JSON 数组），
+    // 且还有 coach_id / student_id 单列兼容老数据，两种都要覆盖。
     $extra = "";
     $params = [];
     if (is_coach_logged_in()) {
         $c = current_coach();
-        $extra = " AND schedule.coach_ids LIKE ?";
-        $params[] = "%\"{$c['id']}\"%";
+        $extra = " AND (schedule.coach_id = ? OR (',' || schedule.coach_ids || ',') LIKE ?)";
+        $params[] = $c['id'];
+        $params[] = '%,' . $c['id'] . ',%';
     } elseif (is_student_logged_in()) {
         $s = current_student();
-        $extra = " AND schedule.student_ids LIKE ?";
-        $params[] = "%\"{$s['id']}\"%";
+        $extra = " AND (schedule.student_id = ? OR (',' || schedule.student_ids || ',') LIKE ?)";
+        $params[] = $s['id'];
+        $params[] = '%,' . $s['id'] . ',%';
     }
 
     $dateFilter = $date2 !== ''
@@ -293,10 +296,12 @@ function api_schedules() {
         $params[] = $date;
     }
 
-    $sql = "SELECT schedule.id, schedule.course_name, schedule.start_time, schedule.end_time,
-                   schedule.court_name, schedule.coach_names, schedule.student_names,
-                   schedule.status, schedule.sign_mode, schedule.direct_sign
+    // ⚠️ 排课表本身不存 course_name / court_name，要走 LEFT JOIN course / court；
+    //    教练与学员名用现成的 sched_id_list() + sched_names() 从关联表取。
+    $sql = "SELECT schedule.*, c.name AS course_name, ct.name AS court_name
             FROM schedule
+            LEFT JOIN course c  ON schedule.course_id = c.id
+            LEFT JOIN court ct  ON schedule.court_id  = ct.id
             WHERE 1=1 {$extra} {$dateFilter}
             ORDER BY schedule.start_time ASC";
 
@@ -309,14 +314,16 @@ function api_schedules() {
 
     $list = [];
     foreach ($rows as $r) {
+        $coachIds  = sched_id_list($r, 'coach_ids', 'coach_id');
+        $studentIds = sched_id_list($r, 'student_ids', 'student_id');
         $list[] = [
             'id'           => (int)$r['id'],
-            'course_name'  => $r['course_name'],
+            'course_name'  => $r['course_name'] ?: '未指定课程',
             'start_time'   => $r['start_time'],
             'end_time'     => $r['end_time'],
-            'court_name'   => $r['court_name'],
-            'coach_names'  => $r['coach_names'],
-            'student_names'=> $r['student_names'],
+            'court_name'   => $r['court_name'] ?: '',
+            'coach_names'  => implode('、', sched_names($pdo, $coachIds, 'coach')),
+            'student_names'=> implode('、', sched_names($pdo, $studentIds, 'student')),
             'status'       => $statusMap[(int)$r['status']] ?? '未知',
             'sign_mode'    => $modeMap[(int)$r['sign_mode']] ?? '未知',
             'direct_sign'  => (int)$r['direct_sign'] === 1,
@@ -339,7 +346,8 @@ function api_attendance() {
         json_out(['code' => 1, 'msg' => '排课ID不能为空'], 400);
     }
 
-    $stmt = $pdo->prepare("SELECT a.student_id, a.status, a.sign_time, a.sign_via,
+    // ⚠️ attendance 表的时间列是 sign_at（不是 sign_time），也没有 sign_via 列
+    $stmt = $pdo->prepare("SELECT a.student_id, a.status, a.sign_at, a.sign_by,
                                   s.name AS student_name, s.phone
                            FROM attendance a
                            JOIN student s ON a.student_id = s.id
@@ -357,8 +365,8 @@ function api_attendance() {
             'name'       => $r['student_name'],
             'phone'      => $r['phone'],
             'status'     => $statusMap[(int)$r['status']] ?? '未知',
-            'sign_time'  => $r['sign_time'],
-            'sign_via'   => $r['sign_via'],
+            'sign_time'  => $r['sign_at'],
+            'sign_via'   => $r['sign_by'] ?: '签到码',
         ];
     }
 
@@ -378,23 +386,24 @@ function api_finance() {
     $off  = ($page - 1) * $size;
     $month = trim($_GET['month'] ?? '');
 
+    // ⚠️ 真实表结构：时间列是 created_at，缴费方式列是 pay_type（不是 pay_time / pay_method）
     $where = "WHERE 1=1";
     $params = [];
     if ($month !== '') {
-        $where .= " AND date(pay_time) LIKE ?";
+        $where .= " AND date(f.created_at) LIKE ?";
         $params[] = "{$month}%";
     }
 
-    $total = $pdo->prepare("SELECT COUNT(*) FROM finance {$where}");
+    $total = $pdo->prepare("SELECT COUNT(*) FROM finance f {$where}");
     $total->execute($params);
     $total = (int)$total->fetchColumn();
 
-    $stmt = $pdo->prepare("SELECT f.id, f.student_id, f.type, f.amount, f.pay_method, f.pay_time, f.remark,
+    $stmt = $pdo->prepare("SELECT f.id, f.student_id, f.type, f.amount, f.pay_type, f.created_at, f.remark,
                                   s.name AS student_name, s.phone
                            FROM finance f
                            LEFT JOIN student s ON f.student_id = s.id
                            {$where}
-                           ORDER BY f.pay_time DESC
+                           ORDER BY f.created_at DESC
                            LIMIT {$size} OFFSET {$off}");
     $stmt->execute($params);
     $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
@@ -407,8 +416,8 @@ function api_finance() {
             'phone'       => $r['phone'],
             'type'        => $r['type'],
             'amount'      => (float)$r['amount'],
-            'pay_method'  => $r['pay_method'],
-            'pay_time'    => $r['pay_time'],
+            'pay_method'  => $r['pay_type'],
+            'pay_time'    => $r['created_at'],
             'remark'      => $r['remark'],
         ];
     }
@@ -427,11 +436,7 @@ function api_finance() {
 // ================================================================
 function api_signin() {
     start_session();
-    // CSRF校验（支持 X-CSRF-Token 请求头或 POST 字段）
-    $token = $_SERVER['HTTP_X_CSRF_TOKEN'] ?? $_POST['csrf_token'] ?? '';
-    if (!hash_equals($_SESSION['csrf_token'] ?? '', $token)) {
-        json_out(['code' => 1, 'msg' => 'CSRF校验失败'], 403);
-    }
+    // ⚠️ 已按要求关闭 CSRF 校验，不再校验令牌
 
     if (!is_student_logged_in()) {
         json_out(['code' => 1, 'msg' => '学员未登录'], 401);

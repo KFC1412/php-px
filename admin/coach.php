@@ -76,6 +76,18 @@ if ($act === 'add' || $act === 'edit') {
                 </select></div>
             </div>
             <div class="form-row">
+                <label>账号权限</label>
+                <div class="ctrl">
+                    <input type="hidden" name="can_sign_agreement" value="0">
+                    <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">
+                        <input type="checkbox" name="can_sign_agreement" value="1"
+                               <?= (int)($coach['can_sign_agreement'] ?? 0) === 1 ? 'checked' : '' ?>>
+                        可签署合作协议
+                    </label>
+                    <div style="color:#8a9099;font-size:12px;margin-top:4px">勾选后，该教练可在教练端查看并签署合作协议；未勾选则无权访问签署入口。</div>
+                </div>
+            </div>
+            <div class="form-row">
                 <label></label>
                 <div class="ctrl"><button type="submit">保存</button>
                 <a href="<?= site_url('admin/coach.php') ?>" class="btn gray">返回</a></div>
@@ -281,7 +293,7 @@ $monthEnd = date('Y-m-t 23:59:59');
     <div class="table-wrap"><table class="grid">
         <tr>
             <th>ID</th><th>姓名</th><th>头像</th><th>性别</th><th>年龄</th><th>级别</th><th>任职类型</th><th>擅长</th><th>电话</th><th>邮箱</th>
-            <th>本月授课</th><th>学员数</th><th>状态</th><th>操作</th>
+            <th>本月授课</th><th>学员数</th><th>状态</th><th>签署权限</th><th>操作</th>
         </tr>
         <?php if (!$coaches): ?>
             <tr><td colspan="14" style="color:#999;text-align:center">暂无教练</td></tr>
@@ -315,6 +327,9 @@ $monthEnd = date('Y-m-t 23:59:59');
                 <td><a href="<?= site_url('admin/schedule.php?coach_id=' . $cid . '&status=1') ?>" title="查看该教练本月已完成的排课"><?= $teachCnt ?></a></td>
                 <td><a href="<?= site_url('admin/schedule.php?coach_id=' . $cid) ?>" title="查看该教练的全部排课（含学员名单）"><?= $stuCnt ?></a></td>
                 <td><span class="badge <?= $cls[$k['status']] ?? 'gray' ?>"><?= $statusMap[$k['status']] ?? '未知' ?></span></td>
+                <td><?php if ((int)($k['can_sign_agreement'] ?? 0) === 1): ?>
+                      <span class="badge green" title="已在教练端开放合作协议签署入口">已授权</span>
+                    <?php else: ?><span style="color:#999">未授权</span><?php endif; ?></td>
                 <td>
                     <a href="<?= site_url('admin/schedule.php?coach_id=' . $cid) ?>" title="该教练的排课记录" class="btn small gray">排课</a>
                     <a href="<?= site_url('admin/coach.php?act=edit&id=' . $cid) ?>" class="btn small">编辑</a>

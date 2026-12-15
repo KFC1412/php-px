@@ -1,12 +1,19 @@
 <?php
 // 在线留言处理 - 接收POST，写入message表
 require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/legal.php';
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     header('Location: ' . site_url('message.php'));
     exit;
 }
 csrf_check();
+
+// 同意条款：后端必须再判一次（未勾选一律不受理）
+if (!legal_consent_ok()) {
+    header('Location: ' . site_url('message.php?msg=agree'));
+    exit;
+}
 
 // 后端校验（规则见 lib/validator.php）
 $name = v_post('name');

@@ -32,13 +32,14 @@ $pageTitle = '孩子合同';
                 <td><?= xclean($c['no']) ?></td>
                 <td><?= xclean($c['title']) ?></td>
                 <td>¥<?= number_format((float)$c['amount'], 2) ?><br><span style="color:#888;font-size:12px"><?= (int)$c['total_lesson'] ?> 课时</span></td>
-                <td><span class="badge <?= contract_status_cls($cst) ?>"><?= xclean($statusMap[$cst] ?? '未知') ?></span></td>
+                <td><?php $cs = contract_state($c); ?><span class="badge <?= $cs['cls'] ?>"><?= xclean($cs['text']) ?></span></td>
                 <td><?= $c['sign_time'] !== '' ? xclean(substr($c['sign_time'], 0, 16)) : '—' ?></td>
                 <td>
                     <?php if ($cst === 0): ?>
                         <a class="btn small" href="<?= xclean(contract_url((string)$c['token'])) ?>">立即签署</a>
                         <span style="display:inline-block;vertical-align:middle;margin-left:6px">
-                            <?= qr_svg(contract_url((string)$c['token']), ['size' => 64, 'margin' => 1, 'alt' => '签署二维码']) ?>
+                            <img src="<?= xclean(site_url('qr.php?t=contract&token=' . urlencode((string)$c['token']) . '&size=64')) ?>"
+                                 width="64" height="64" alt="签署二维码">
                         </span>
                     <?php elseif ($cst === 2): ?>
                         <span style="color:#2e7d32;font-size:12px">已生效 · 已收 ¥<?= number_format((float)$c['paid_net'], 2) ?></span>

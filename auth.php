@@ -6,23 +6,96 @@
 require_once __DIR__ . '/config.php';
 
 // 启动session（仅在未启动时启动）
+// ⚠️ 2026-12-13：具体参数设置已统一到 config.php::session_boot()，
+//    这里只保留同名入口给全站 20+ 处调用点用，避免改一大片。
+//    两个入口共用同一套 httponly / samesite / secure 判定，不会再出现
+//    「谁先启动谁说了算」导致的安全参数丢失。
 function start_session() {
-    if (session_status() === PHP_SESSION_NONE) {
-        // 设置session cookie参数（仅HTTPS下才设secure）
-        $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off');
-        session_set_cookie_params([
-            'lifetime' => 0,
-            'path'     => '/',
-            'httponly' => true,
-            'secure'   => $https,
-            'samesite' => 'Lax',
-        ]);
-        session_start();
+    if (function_exists('session_boot')) { session_boot(); return; }
+    if (session_status() === PHP_SESSION_NONE) session_start();
+}
+
+// 登录态缓存 + 提前释放会话锁：
+// 身份校验完成、把 $_SESSION 里的值读进 $GLOBALS 后立刻 session_write_close()，
+// 之后的查库与模板渲染不再独占会话文件锁 —— 同一账号多标签页不再互相排队。
+// 页面若确实要写会话，用 sess_set()（会自动重新打开会话）。
+function auth_snapshot_admin(): void {
+    $GLOBALS['__auth_admin'] = [
+        'id'       => $_SESSION['admin_id'] ?? 0,
+        'username' => $_SESSION['admin_username'] ?? '',
+        'realname' => $_SESSION['admin_realname'] ?? '',
+        'role'     => $_SESSION['admin_role'] ?? 'super',
+        'perms'    => $_SESSION['admin_perms'] ?? [],
+    ];
+}
+
+// ============ 管理员细粒度权限 ============
+// 12 个可勾选权限项，管理员账号可任意组合；super 角色豁免（拥有全部权限）。
+// ⚠️ 权限判定一律走服务端：无权限页面 403、导航不显示，两者都不能只靠前端。
+const ADMIN_PERMS = [
+    'dashboard' => '仪表盘',
+    'people'    => '人员管理（学员/教练/管理员）',
+    'course'    => '课程与场地',
+    'schedule'  => '排课管理',
+    'leave'     => '请假审核',
+    'contract'  => '合同与协议',
+    'finance'   => '财务与税务',
+    'report'    => '经营报表',
+    'ops'       => '运营与提醒',
+    'system'    => '系统设置',
+    'db'        => '数据库管理',
+    'admins'    => '管理员管理',
+];
+const ADMIN_ROLES = [
+    'super'   => '超级管理员',
+    'custom'  => '自定义权限',
+];
+/** 当前账号是否拥有某项权限。super 通吃；否则看 perms（JSON数组）里是否勾选。 */
+function admin_can(string $perm): bool {
+    $me = current_admin();
+    if (($me['role'] ?? '') === 'super') return true;        // 超管通吃
+    if (!array_key_exists($perm, ADMIN_PERMS)) return false; // 未知权限一律拒绝
+    $perms = $me['perms'] ?? [];
+    if (!is_array($perms)) {
+        $perms = is_string($perms) ? json_decode($perms, true) : [];
     }
+    return is_array($perms) && in_array($perm, $perms, true);
+}
+/** 要求某权限，否则 403 退出。放在页面/处理端顶部（服务端强制）。 */
+function require_admin_perm(string $perm): void {
+    require_admin_login();
+    if (!admin_can($perm)) {
+        http_response_code(403);
+        if (!headers_sent()) header('Content-Type: text/html; charset=utf-8');
+        echo '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>无权限</title></head>' .
+             '<body style="font-family:-apple-system,\'PingFang SC\',\'Microsoft YaHei\',sans-serif;' .
+             'display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#f5f7fa">' .
+             '<div style="max-width:460px;background:#fff;padding:32px;border-radius:12px;' .
+             'box-shadow:0 8px 30px rgba(0,0,0,.08);border-top:4px solid #d93026">' .
+             '<h2 style="font-size:19px;margin:0 0 12px;color:#1f2329">无权限访问</h2>' .
+             '<p style="color:#646a73;font-size:14px;line-height:1.7;margin:0 0 20px">' .
+             '当前账号未被授权访问此模块。如需权限，请联系超级管理员在「人员管理 → 管理员管理」中调整。</p>' .
+             '<a href="javascript:history.back()" style="display:inline-block;padding:9px 20px;' .
+             'background:#1565c0;color:#fff;border-radius:6px;text-decoration:none;font-size:14px">返回上页</a>' .
+             '</div></body></html>';
+        exit;
+    }
+}
+/** 解析 perms 字段为权限数组（兼容 JSON 字符串 / 逗号串 / 数组） */
+function admin_perms_array($v): array {
+    if (is_array($v)) return array_values(array_filter($v, 'is_string'));
+    if (!is_string($v) || $v === '') return [];
+    $j = json_decode($v, true);
+    if (is_array($j)) return array_values(array_filter($j, 'is_string'));
+    return array_values(array_filter(explode(',', $v), 'strlen'));
+}
+function admin_role_label(string $role): string {
+    return ADMIN_ROLES[$role] ?? $role;
 }
 
 // ============ 管理员登录态 ============
 function is_admin_logged_in(): bool {
+    if (!empty($GLOBALS['__auth_admin'])) return true;   // 本次请求已校验过，直接复用
     start_session();
     // 校验session存在且未超时（4小时）
     if (empty($_SESSION['admin_id'])) return false;
@@ -31,22 +104,100 @@ function is_admin_logged_in(): bool {
         unset($_SESSION['admin_id'], $_SESSION['admin_name']);
         return false;
     }
-    $_SESSION['admin_last_active'] = time();
+    // 账号停用/删除即时生效 + 角色/权限实时同步（改权限后对方下次请求立即生效）
+    try {
+        $st = db()->prepare('SELECT status, role, perms FROM users WHERE id=?');
+        $st->execute([(int)$_SESSION['admin_id']]);
+        $row = $st->fetch(PDO::FETCH_ASSOC);
+        if (!$row || (int)$row['status'] !== 1) {
+            unset($_SESSION['admin_id'], $_SESSION['admin_username'], $_SESSION['admin_realname'], $_SESSION['admin_role'], $_SESSION['admin_perms'], $_SESSION['admin_last_active']);
+            return false;
+        }
+        $_SESSION['admin_role']  = (string)($row['role'] ?? 'super');
+        $_SESSION['admin_perms'] = admin_perms_array($row['perms'] ?? '');
+    } catch (Throwable $e) {
+        // 查库失败不阻断登录（避免数据库瞬时故障把所有人踢下线）
+    }
+    // 活跃时间戳每 60 秒最多写一次：以前每个请求都写，等于每个请求都让会话「变脏」
+    if (empty($_SESSION['admin_last_active']) || time() - (int)$_SESSION['admin_last_active'] >= 60) {
+        $_SESSION['admin_last_active'] = time();
+    }
+    auth_snapshot_admin();
     return true;
 }
 
 // 管理员未登录强制跳转登录页
+/**
+ * 页面 → 权限映射（服务端强制：手输 URL 也拦得住）
+ * 按文件名前缀匹配，_do.php 跟随主页面；未列出的页面默认放行（如 login/logout/index 特殊处理）。
+ */
+function admin_page_perm(string $script): string {
+    $b = basename($script);
+    // 特殊优先：管理员管理自身
+    if (strpos($b, 'user') === 0) return 'admins';
+    // 精确匹配表（优先）
+    $exact = [
+        'coach_settle.php' => 'finance', 'coach_settle_do.php' => 'finance', 'coach_settle_lib.php' => 'finance',
+        'coach_agreement.php' => 'contract', 'coach_agreement_do.php' => 'contract', 'coach_agreement_view.php' => 'contract',
+        'index.php' => 'dashboard',
+    ];
+    if (isset($exact[$b])) return $exact[$b];
+    // 前缀匹配表
+    $map = [
+        'people'     => 'people', 'student' => 'people', 'coach' => 'people',
+        'course'     => 'course', 'court' => 'course',
+        'schedule'   => 'schedule',
+        'leave'      => 'leave',
+        'contract'   => 'contract',
+        'finance'    => 'finance', 'tax' => 'finance', 'lesson_log' => 'finance',
+        'report'     => 'report',
+        'alert'      => 'ops', 'mail' => 'ops', 'message_admin' => 'ops', 'trial_admin' => 'ops',
+        'site_config'=> 'system', 'web_config' => 'system', 'system_mode' => 'system',
+        'backup'     => 'db', 'supabase' => 'db', 'db_admin' => 'db', 'operation_log' => 'db',
+        'debug_tools'=> 'db',
+    ];
+    foreach ($map as $prefix => $perm) {
+        if (strpos($b, $prefix) === 0) return $perm;
+    }
+    return '';   // 未映射：login/logout/公共库等，放行
+}
+/** 自动守卫：在 require_admin_login 成功后对当前脚本做权限校验（内联 403，避免递归） */
+function admin_auto_guard(): void {
+    static $done = false;
+    if ($done) return;
+    $done = true;
+    $perm = admin_page_perm($_SERVER['SCRIPT_NAME'] ?? '');
+    if ($perm === '' || admin_can($perm)) return;
+    http_response_code(403);
+    if (!headers_sent()) header('Content-Type: text/html; charset=utf-8');
+    echo '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>无权限</title></head>' .
+         '<body style="font-family:-apple-system,\'PingFang SC\',\'Microsoft YaHei\',sans-serif;' .
+         'display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#f5f7fa">' .
+         '<div style="max-width:460px;background:#fff;padding:32px;border-radius:12px;' .
+         'box-shadow:0 8px 30px rgba(0,0,0,.08);border-top:4px solid #d93026">' .
+         '<h2 style="font-size:19px;margin:0 0 12px;color:#1f2329">无权限访问</h2>' .
+         '<p style="color:#646a73;font-size:14px;line-height:1.7;margin:0 0 20px">' .
+         '当前账号未被授权访问此模块。如需权限，请联系超级管理员调整。</p>' .
+         '<a href="javascript:history.back()" style="display:inline-block;padding:9px 20px;' .
+         'background:#1565c0;color:#fff;border-radius:6px;text-decoration:none;font-size:14px">返回上页</a>' .
+         '</div></body></html>';
+    exit;
+}
 function require_admin_login() {
     if (!is_admin_logged_in()) {
         header('Location: ' . site_url('admin/login.php'));
         exit;
     }
+    // 细粒度权限自动守卫（服务端强制，手输 URL 也拦得住）
+    admin_auto_guard();
+    // 只在 GET 上放锁：POST 处理端还要写 flash / 跳转，保持会话打开
+    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') session_release();
 }
 
 // 获取当前管理员信息 ['id'=>, 'username'=>, 'realname'=>]
 function current_admin(): array {
-    if (!is_admin_logged_in()) return [];
-    return [
+    if (empty($GLOBALS['__auth_admin']) && !is_admin_logged_in()) return [];
+    return $GLOBALS['__auth_admin'] ?? [
         'id'       => $_SESSION['admin_id'],
         'username' => $_SESSION['admin_username'] ?? '',
         'realname' => $_SESSION['admin_realname'] ?? '',
@@ -59,6 +210,8 @@ function admin_login_ok(array $user) {
     $_SESSION['admin_id']         = $user['id'];
     $_SESSION['admin_username']   = $user['username'];
     $_SESSION['admin_realname']   = $user['realname'];
+    $_SESSION['admin_role']       = $user['role'] ?? 'super';
+    $_SESSION['admin_perms']      = admin_perms_array($user['perms'] ?? '');
     $_SESSION['admin_last_active']= time();
 }
 
@@ -74,14 +227,45 @@ function admin_logout() {
 }
 
 // ============ 学员登录态 ============
+/**
+ * 会话存活性回查：账号被后台停用/删除后，已登录的会话必须立刻失效。
+ * 为什么每次请求都查：这里是一条主键命中查询（SQLite rowid 查找，微秒级），
+ * 比"4 小时后才失效"的安全漏洞划算得多；也没有用缓存，符合本项目不使用缓存的约束。
+ */
+function auth_account_alive(string $table, int $id): bool {
+    if ($id <= 0) return false;
+    if (!in_array($table, ['student', 'coach', 'users'], true)) return false;
+    try {
+        $st = db()->prepare("SELECT status FROM {$table} WHERE id=?");
+        $st->execute([$id]);
+        $v = $st->fetchColumn();
+        return $v !== false && (int)$v === 1;
+    } catch (Throwable $e) {
+        return false;   // 查不到就当作失效，宁可让用户重新登录
+    }
+}
+
 function is_student_logged_in(): bool {
+    if (!empty($GLOBALS['__auth_student'])) return true;
     start_session();
     if (empty($_SESSION['student_id'])) return false;
     if (!empty($_SESSION['student_last_active']) && (time() - $_SESSION['student_last_active']) > 14400) {
         unset($_SESSION['student_id'], $_SESSION['student_name']);
         return false;
     }
-    $_SESSION['student_last_active'] = time();
+    // 停用即时生效：会话里的身份还要在库里活着
+    if (!auth_account_alive('student', (int)$_SESSION['student_id'])) {
+        unset($_SESSION['student_id'], $_SESSION['student_name'], $_SESSION['student_phone'], $_SESSION['student_last_active']);
+        return false;
+    }
+    if (empty($_SESSION['student_last_active']) || time() - (int)$_SESSION['student_last_active'] >= 60) {
+        $_SESSION['student_last_active'] = time();
+    }
+    $GLOBALS['__auth_student'] = [
+        'id'    => (int)$_SESSION['student_id'],
+        'name'  => (string)($_SESSION['student_name'] ?? ''),
+        'phone' => (string)($_SESSION['student_phone'] ?? ''),
+    ];
     return true;
 }
 
@@ -116,11 +300,12 @@ function require_student_login() {
         header('Location: ' . site_url('student_login.php' . ($back !== '' ? '?back=' . urlencode($back) : '')));
         exit;
     }
+    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') session_release();
 }
 
 function current_student(): array {
-    if (!is_student_logged_in()) return [];
-    return [
+    if (empty($GLOBALS['__auth_student']) && !is_student_logged_in()) return [];
+    return $GLOBALS['__auth_student'] ?? [
         'id'    => $_SESSION['student_id'],
         'name'  => $_SESSION['student_name'] ?? '',
         'phone' => $_SESSION['student_phone'] ?? '',
@@ -149,13 +334,26 @@ function student_logout() {
 // 家长端的身份 = 「某位监护人名下的某个学员」。家长本来就是通过监护人手机号与孩子手机号
 // 这两条信息关联的，所以登录凭据就用这两个号码：不需要短信通道，也不会被陌生人猜到。
 function is_parent_logged_in(): bool {
+    if (!empty($GLOBALS['__auth_parent'])) return true;
     start_session();
     if (empty($_SESSION['parent_student_id'])) return false;
     if (!empty($_SESSION['parent_last_active']) && (time() - $_SESSION['parent_last_active']) > 7200) {
         unset($_SESSION['parent_student_id'], $_SESSION['parent_name'], $_SESSION['parent_student_name']);
         return false;
     }
-    $_SESSION['parent_last_active'] = time();
+    // 孩子被停用/删除后，家长会话同样立即失效（家长端看到的就是这个学员的数据）
+    if (!auth_account_alive('student', (int)$_SESSION['parent_student_id'])) {
+        unset($_SESSION['parent_student_id'], $_SESSION['parent_name'], $_SESSION['parent_student_name'], $_SESSION['parent_last_active']);
+        return false;
+    }
+    if (empty($_SESSION['parent_last_active']) || time() - (int)$_SESSION['parent_last_active'] >= 60) {
+        $_SESSION['parent_last_active'] = time();
+    }
+    $GLOBALS['__auth_parent'] = [
+        'student_id'   => (int)$_SESSION['parent_student_id'],
+        'name'         => (string)($_SESSION['parent_name'] ?? ''),
+        'student_name' => (string)($_SESSION['parent_student_name'] ?? ''),
+    ];
     return true;
 }
 
@@ -165,11 +363,12 @@ function require_parent_login() {
         header('Location: ' . site_url('parent_login.php' . ($back !== '' ? '?back=' . urlencode($back) : '')));
         exit;
     }
+    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') session_release();
 }
 
 function current_parent(): array {
-    if (!is_parent_logged_in()) return [];
-    return [
+    if (empty($GLOBALS['__auth_parent']) && !is_parent_logged_in()) return [];
+    return $GLOBALS['__auth_parent'] ?? [
         'student_id'   => (int)$_SESSION['parent_student_id'],
         'name'         => (string)($_SESSION['parent_name'] ?? ''),          // 监护人姓名
         'student_name' => (string)($_SESSION['parent_student_name'] ?? ''),
@@ -191,13 +390,26 @@ function parent_logout() {
 
 // ============ 教练登录态（独立第三套session命名空间） ============
 function is_coach_logged_in(): bool {
+    if (!empty($GLOBALS['__auth_coach'])) return true;
     start_session();
     if (empty($_SESSION['coach_id'])) return false;
     if (!empty($_SESSION['coach_last_active']) && (time() - $_SESSION['coach_last_active']) > 14400) {
         unset($_SESSION['coach_id'], $_SESSION['coach_name']);
         return false;
     }
-    $_SESSION['coach_last_active'] = time();
+    // 停用即时生效：教练被停用后不能再上课、不能再结算
+    if (!auth_account_alive('coach', (int)$_SESSION['coach_id'])) {
+        unset($_SESSION['coach_id'], $_SESSION['coach_name'], $_SESSION['coach_phone'], $_SESSION['coach_last_active']);
+        return false;
+    }
+    if (empty($_SESSION['coach_last_active']) || time() - (int)$_SESSION['coach_last_active'] >= 60) {
+        $_SESSION['coach_last_active'] = time();
+    }
+    $GLOBALS['__auth_coach'] = [
+        'id'    => (int)$_SESSION['coach_id'],
+        'name'  => (string)($_SESSION['coach_name'] ?? ''),
+        'phone' => (string)($_SESSION['coach_phone'] ?? ''),
+    ];
     return true;
 }
 
@@ -206,11 +418,12 @@ function require_coach_login() {
         header('Location: ' . site_url('coach_login.php'));
         exit;
     }
+    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') session_release();
 }
 
 function current_coach(): array {
-    if (!is_coach_logged_in()) return [];
-    return [
+    if (empty($GLOBALS['__auth_coach']) && !is_coach_logged_in()) return [];
+    return $GLOBALS['__auth_coach'] ?? [
         'id'    => $_SESSION['coach_id'],
         'name'  => $_SESSION['coach_name'] ?? '',
         'phone' => $_SESSION['coach_phone'] ?? '',
@@ -236,39 +449,22 @@ function coach_logout() {
 }
 
 // ============ 登录失败次数限制（防暴力破解） ============
-// 基于session+IP：5分钟内连续失败5次则锁定15分钟
+// ⚠️ 旧接口，现统一转发到 login_guard（落库，换 Cookie / 换 IP 都绕不过）。
+// 保留这三个函数名只是为了不动各 _do.php 的调用点。
+// 规则与 login_guard_check/fail/clear 一致：10 分钟内错 5 次锁 15 分钟，错满 10 次锁 60 分钟。
+// $key 仅作为账号维度的区分键（IP 或公开端标识），不再依赖 session。
 function check_login_limit(string $key): array {
-    start_session();
-    $now  = time();
-    $fail = $_SESSION['login_fail_' . $key] ?? ['count' => 0, 'lock_until' => 0];
-    if ($fail['lock_until'] > $now) {
-        $wait = intval(($fail['lock_until'] - $now) / 60) + 1;
-        return ['ok' => false, 'msg' => "登录失败次数过多，请 {$wait} 分钟后再试"];
-    }
-    return ['ok' => true, 'msg' => ''];
+    return login_guard_check('legacy', $key);
 }
 
-// 记录一次失败：累计5次锁定15分钟
+// 记录一次失败：累计 5 次锁 15 分钟、累计 10 次锁 60 分钟
 function record_login_fail(string $key) {
-    start_session();
-    $now  = time();
-    $fail = $_SESSION['login_fail_' . $key] ?? ['count' => 0, 'lock_until' => 0, 'first' => $now];
-    // 超过5分钟窗口重置
-    if ($now - $fail['first'] > 300) {
-        $fail = ['count' => 1, 'lock_until' => 0, 'first' => $now];
-    } else {
-        $fail['count']++;
-    }
-    if ($fail['count'] >= 5) {
-        $fail['lock_until'] = $now + 900;  // 锁定15分钟
-    }
-    $_SESSION['login_fail_' . $key] = $fail;
+    login_guard_fail('legacy', $key);
 }
 
 // 登录成功清空失败计数
 function clear_login_fail(string $key) {
-    start_session();
-    unset($_SESSION['login_fail_' . $key]);
+    login_guard_clear('legacy', $key);
 }
 
 // ============ 账号维度登录防护（2026-12-10 新增） ============
@@ -368,24 +564,15 @@ function log_operation(string $operateType, string $content) {
 }
 
 // ============ CSRF token 校验（AJAX接口统一调用） ============
-// 用于POST/JSON接口校验请求来源合法性
+// ⚠️ 已按要求关闭 CSRF 校验：函数保留为空实现，确保已有调用点无需改动
 function ajax_csrf_check() {
-    start_session();
-    // 优先从X-CSRF-Token头读取，其次从POST字段读取
-    $token = $_SERVER['HTTP_X_CSRF_TOKEN'] ?? ($_POST['csrf_token'] ?? '');
-    if (!hash_equals($_SESSION['csrf_token'] ?? '', $token)) {
-        json_out(['code' => 403, 'msg' => 'CSRF校验失败'], 403);
-    }
+    // 不做任何校验，直接放行
+    return;
 }
 
 // ============ GET 快速操作 CSRF 校验（统一入口） ============
-// 所有 _do.php 文件 GET 类操作（删除/状态切换/审核/下载等）必须先调用此函数
-// 强校验：必须携带与当前 session csrf_token 一致的 query token，否则直接 403
+// ⚠️ 已按要求关闭 CSRF 校验：函数保留为空实现，确保已有调用点无需改动
 function csrf_check_get() {
-    start_session();
-    $token = $_GET['csrf_token'] ?? '';
-    if ($token === '' || !hash_equals($_SESSION['csrf_token'] ?? '', $token)) {
-        // ⚠️ 保留 403（原样保留原文案，便于排查时按老关键字搜索）
-        err_page(403, 'CSRF校验失败：非法请求', '该操作链接已失效或来源不合法，请返回上一页重新操作。');
-    }
+    // 不做任何校验，直接放行
+    return;
 }

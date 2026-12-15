@@ -33,7 +33,7 @@ if ($ready && ($_GET['act'] ?? '') === 'refresh') {
     if ($cb) {
         $ping   = $cb->ping();
         $verDiff = sync_verify_all();
-        $_SESSION['__sync_verify'] = $verDiff;
+        sess_set('__sync_verify', $verDiff);   // 会话锁已在鉴权后释放，用 sess_set 自动重开
     }
     $snaps = sync_snapshots();
 } elseif ($ready) {
@@ -213,6 +213,26 @@ $transportLabel = [
                 </div>
             </td></tr>
     </table>
+
+    <?php
+    // 断链判定：只要有一张表的最高重试次数达到自动推送上限(SYNC_AUTO_MAX_TRIES)，
+    // 就说明这条通道已经"永久失败"——继续重试只会白等超时，必须人来看。
+    $deadTries = 0; $deadTables = [];
+    foreach ($queue['tables'] as $q) {
+        if ((int)$q['max_tries'] >= SYNC_AUTO_MAX_TRIES) { $deadTries = max($deadTries, (int)$q['max_tries']); $deadTables[] = $q['tbl']; }
+    }
+    if ($queue['total'] > 0 && ($deadTables || $env['best_transport'] === 'none')):
+    ?>
+        <div class="msg err">
+            <b>同步已中断：</b>
+            <?= $env['best_transport'] === 'none'
+                ? '服务器没有可用的 HTTPS 外呼通道，推送一条也发不出去。'
+                : '有 <b>' . count($deadTables) . '</b> 张表（' . xclean(implode('、', array_slice($deadTables, 0, 6))) . (count($deadTables) > 6 ? ' 等' : '') . '）已重试到上限（最高 <b>' . $deadTries . '</b> 次）。' ?>
+            当前积压 <b><?= (int)$queue['total'] ?></b> 条，这些改动<b>不会</b>自动再推到云端。<br>
+            处理顺序：① 修好通道（见下方环境自检）→ ②「重试积压」或「整表同步」补推 → ③ 确认队列归零。
+            在此之前请勿把云端数据当准数据使用。
+        </div>
+    <?php endif; ?>
 
     <?php if ($queue['tables']): ?>
         <table class="grid" style="margin-top:12px">

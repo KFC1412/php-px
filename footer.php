@@ -1,13 +1,27 @@
 </div>
 <div class="footer">
     <?php
+        require_once __DIR__ . '/lib/legal.php';
+        $_L    = legal_info();
         $_copy = site_config('copyright') ?: (site_config('site_name') . ' &copy; ' . date('Y'));
         $_icp  = site_config('icp');
     ?>
+    <!-- 机构合规信息公示（证照/地址/监督渠道）：与合同、服务协议同源，见 lib/legal.php -->
+    <div class="footer-legal" style="color:#999;font-size:12px;line-height:1.9;margin-bottom:6px">
+        <?= xclean($_L['name']) ?>
+        · 办学许可证：<?= xclean(legal_val('license')) ?>
+        · 统一社会信用代码：<?= xclean(legal_val('credit_code')) ?>
+        <?php if ($_L['address'] !== ''): ?><br>地址：<?= xclean($_L['address']) ?><?php endif; ?>
+        · 投诉电话：<?= xclean(legal_val('complaint')) ?>
+        · 主管部门监督：<?= xclean(legal_val('sv_phone', '12345')) ?>
+    </div>
     <?= xclean($_copy) ?>
     <?php if ($_icp !== ''): ?>
         · <a href="https://beian.miit.gov.cn/" target="_blank" style="color:#999"><?= xclean($_icp) ?></a>
     <?php endif; ?>
+    · <a href="<?= site_url('terms.php') ?>" style="color:#999">服务协议</a>
+    · <a href="<?= site_url('privacy.php') ?>" style="color:#999">隐私政策</a>
+    · <a href="<?= site_url('refund.php') ?>" style="color:#999">收费与退费</a>
     · <a href="<?= site_url('student_login.php') ?>" style="color:#999">学员登录</a>
     · <a href="<?= site_url('parent_login.php') ?>" style="color:#999">家长入口</a>
     · <span style="color:#999"><?= xclean(app_ver_text()) ?></span>

@@ -6,6 +6,8 @@ require_once __DIR__ . '/../auth.php';
 require_once __DIR__ . '/../lib/schedule_guard.php';
 // 签到方式 / 一键签到的常量与白名单（与教练端共用同一份真源）
 require_once __DIR__ . '/../lib/attendance.php';
+// 合同归属（扣课时落 contract_id）用 contract_pick_for_lesson()
+require_once __DIR__ . '/../lib/contract.php';
 require_admin_login();
 $pdo = db();
 $admin = current_admin();
@@ -81,9 +83,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         try {
             $pdo->prepare("UPDATE schedule SET status=1, updated_at=? WHERE id=?")->execute([date('Y-m-d H:i:s'), $id]);
             // 每位需扣课时的学员写入课时消耗流水（change_num=-1，触发器自动同步remain_lesson）
-            $ins = $pdo->prepare("INSERT INTO lesson_log(student_id,schedule_id,change_num,type,remark,created_by,created_at) VALUES(?,?,-1,'上课消耗','排课已上完',?,?)");
+            $ins = $pdo->prepare("INSERT INTO lesson_log(student_id,schedule_id,contract_id,change_num,type,remark,created_by,created_at) VALUES(?,?,?,-1,'上课消耗','排课已上完',?,?)");
             foreach ($chargeList as $sid) {
-                $ins->execute([$sid, $id, $admin['username'], date('Y-m-d H:i:s')]);
+                // 合同归属：按该学员有效合同先进先出。归不了就是 0（未归属），绝不硬塞。
+                $ins->execute([$sid, $id, contract_pick_for_lesson($pdo, (int)$sid), $admin['username'], date('Y-m-d H:i:s')]);
             }
             $pdo->commit();
         } catch (PDOException $e) {
@@ -111,8 +114,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         }
         $pdo->beginTransaction();
         try {
-            // 删除该排课产生的"上课消耗"流水（触发器会自动回补 remain_lesson）
+            // 1) 删除该排课产生的"上课消耗"流水（触发器会自动回补 remain_lesson）
             $pdo->prepare("DELETE FROM lesson_log WHERE schedule_id=? AND type='上课消耗'")->execute([$id]);
+            // 2) 同步清理该排课的"请假通过"凭证流水（change_num=0），避免撤销后凭证残留
+            //    请假是否仍有效由 leave_apply.audit_status 决定，不依赖这条流水
+            $pdo->prepare("DELETE FROM lesson_log WHERE schedule_id=? AND type='请假通过'")->execute([$id]);
+            // 3) 同步清空本课 attendance 记录：撤销完成意味着这节课"还没上"，
+            //    旧的出勤/迟到/缺席记录已不再对应实际；下次重新 finish 前需要重新点名。
+            //    避免"先 finish → unfinish → 再 finish"课时扣两次但 attendance 不变的口径错位。
+            $pdo->prepare("DELETE FROM attendance WHERE schedule_id=?")->execute([$id]);
             $pdo->prepare("UPDATE schedule SET status=0, updated_at=? WHERE id=?")->execute([date('Y-m-d H:i:s'), $id]);
             $pdo->commit();
         } catch (PDOException $e) {
@@ -120,13 +130,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
             header('Location: ' . site_url('admin/schedule.php?msg=err'));
             exit;
         }
-        log_operation('排课撤销完成', '排课ID=' . $id . ' ' . $peopleTxt . ' 每位已扣课时学员返还1课时');
+        log_operation('排课撤销完成', '排课ID=' . $id . ' ' . $peopleTxt . ' 每位已扣课时学员返还1课时，并清空本课考勤与请假凭证流水');
         $leaveIds = sched_leave_approved_ids($pdo, $id);
         foreach ($studentList as $sid) {
             if (in_array($sid, $leaveIds, true)) {
-                notice_to_student($sid, '课程已撤销完成', '您的排课（' . $sc['start_time'] . '）已由管理员撤销「已上完」（您此前已获准请假，无课时变动）。');
+                notice_to_student($sid, '课程已撤销完成', '您的排课（' . $sc['start_time'] . '）已由管理员撤销「已上完」（您此前已获准请假，无课时变动，本课考勤记录已清空）。');
             } else {
-                notice_to_student($sid, '课程已撤销完成', '您的排课（' . $sc['start_time'] . '）已由管理员撤销「已上完」，并返还1课时。');
+                notice_to_student($sid, '课程已撤销完成', '您的排课（' . $sc['start_time'] . '）已由管理员撤销「已上完」，并返还1课时，本课考勤记录已清空。');
             }
         }
         header('Location: ' . site_url('admin/schedule.php?msg=unfinishok'));
@@ -315,5 +325,16 @@ if ($created > 0) {
 }
 // 被跳过的时段把原因一并回传到列表页（否则管理员只能看到「部分跳过」却不知为何）
 $cdParam = $failed ? '&cd=' . urlencode(implode('；', $failed)) : '';
+
+// 补课回写：从「请假审核 → 安排补课」进来的，把新排课挂到该请假单上（只挂第一条）
+$makeupLeave = v_post_int('makeup_leave');
+if ($makeupLeave > 0 && $createdIds && !$batch) {
+    require_once __DIR__ . '/../lib/leave_audit.php';
+    $mk = leave_makeup_save($pdo, $makeupLeave, (int)$createdIds[0]);
+    if (!$mk['ok']) {
+        // 排课已建好，只是没挂上；把原因写进日志，避免「界面说成功、单据却空白」
+        log_operation('补课回写失败', "请假ID={$makeupLeave} 排课ID={$createdIds[0]} 原因={$mk['code']}");
+    }
+}
 header('Location: ' . site_url('admin/schedule.php?msg=' . ($created > 0 ? ($failed ? 'partok' : 'ok') : 'err') . $cdParam));
 exit;

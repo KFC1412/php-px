@@ -13,19 +13,8 @@ $_wechat   = site_config('contact_wechat');
 $_hours    = site_config('business_hours');
 $_slogan   = site_config('site_slogan');
 
-// 机构名片（vCard 3.0）：扫码即可把联系方式存进手机通讯录
-// 说明：刻意精简到「扫码后真正有用的字段」，每少一行二维码就少一档版本、更容易扫得出来
-// vCard 规范要求 CRLF 换行；文本里的 , 和 ; 属于分隔符，需转义
-$vcEsc = function ($v) { return str_replace([',', ';', '\\'], ['\\,', '\\;', '\\\\'], (string)$v); };
-$vc = ['BEGIN:VCARD', 'VERSION:3.0', 'FN:' . $vcEsc($_name), 'ORG:' . $vcEsc($_name)];
-if ($_phone !== '') { $vc[] = 'TEL;TYPE=VOICE:' . $vcEsc($_phone); }
-if ($_email !== '') { $vc[] = 'EMAIL:' . $vcEsc($_email); }
-if ($_addr  !== '') { $vc[] = 'ADR;TYPE=WORK:;;' . $vcEsc($_addr) . ';;;;'; }
-$vc[] = 'URL:' . site_url('index.php');
-$vc[] = 'END:VCARD';
-$vcardText = implode("\r\n", $vc) . "\r\n";
-
-$qrBookUrl = site_url('trial_book.php');   // 扫码直达体验课预约
+// 机构名片（vCard 3.0）与预约入口的二维码改为按需图片（qr.php?t=vcard / t=book），
+// 名片内容与二维码内容现在由 qr.php 统一生成，避免「页面改了、二维码没改」的两套口径。
 ?>
 <div class="card">
     <h2>联系我们</h2>
@@ -55,16 +44,18 @@ $qrBookUrl = site_url('trial_book.php');   // 扫码直达体验课预约
     <h2>扫码联系我们</h2>
     <div class="contact-qr">
         <div class="qr-cell">
-            <?= qr_svg($vcardText, ['size' => 160, 'margin' => 2, 'alt' => $_name . ' 联系方式二维码']) ?>
+            <!-- 二维码改成按需图片：页面不必等二维码算完就能发出去（见 qr.php 顶部说明） -->
+            <img class="qr-img" src="<?= site_url('qr.php?t=vcard') ?>" width="160" height="160"
+                 alt="<?= xclean($_name) ?> 联系方式二维码">
             <div class="qr-cap">扫码存名片<br><span style="color:#aaa">（含电话/地址/邮箱）</span></div>
         </div>
         <div class="qr-cell">
-            <?= qr_svg($qrBookUrl, ['size' => 160, 'margin' => 2, 'alt' => '体验课预约二维码']) ?>
+            <img class="qr-img" src="<?= site_url('qr.php?t=book') ?>" width="160" height="160" alt="体验课预约二维码">
             <div class="qr-cap">扫码预约体验课<br><span style="color:#aaa">（直达预约表单）</span></div>
         </div>
         <?php if ($_wechat !== ''): ?>
         <div class="qr-cell">
-            <?= qr_svg($_wechat, ['size' => 160, 'margin' => 2, 'alt' => '客服微信号二维码']) ?>
+            <img class="qr-img" src="<?= site_url('qr.php?t=wechat') ?>" width="160" height="160" alt="客服微信号二维码">
             <div class="qr-cap">扫码复制微信号<br><span style="color:#aaa"><?= xclean($_wechat) ?></span></div>
         </div>
         <?php endif; ?>

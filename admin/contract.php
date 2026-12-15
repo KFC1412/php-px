@@ -68,6 +68,7 @@ require __DIR__ . '/header.php';
         <a class="btn gray" href="<?= site_url('admin/contract.php?st=1') ?>">待确认（<?= $counts[1] ?>）</a>
         <a class="btn gray" href="<?= site_url('admin/contract.php?st=2') ?>">已生效（<?= $counts[2] ?>）</a>
         <a class="btn gray" href="<?= site_url('admin/contract.php?st=3') ?>">已作废（<?= $counts[3] ?>）</a>
+        <a class="btn gray" href="<?= site_url('admin/export.php?type=contract') ?>">导出合同台账 CSV</a>
     </div>
 
     <form method="get" action="<?= site_url('admin/contract.php') ?>" class="mb8">
@@ -109,23 +110,42 @@ require __DIR__ . '/header.php';
                     echo '<span class="badge ' . $paySt['cls'] . '">' . $paySt['text'] . '</span>';
                     if ($paidNet > 0.009) echo '<br><span style="color:#666;font-size:12px">已收 ¥' . number_format($paidNet, 0) . '</span>';
                 ?></td>
-                <td><span class="badge <?= contract_status_cls($cst) ?>"><?= xclean($statusMap[$cst] ?? '未知') ?></span></td>
+                <td><?php
+                    // 状态用 contract_state()：status=2 但已过 expire_at 时显示「已到期」，
+                    // 而不是继续显示「已生效」——到期合同的课时与责任仍要履约，只是需要续签提醒。
+                    $cstate = contract_state($c);
+                    echo '<span class="badge ' . $cstate['cls'] . '">' . xclean($cstate['text']) . '</span>';
+                ?>
+                    <?php if ($cst === 1 && !contract_agency_signed($c)): ?><br><span class="badge red">甲方未签</span><?php endif; ?></td>
                 <td><?= xclean($c['created_at']) ?></td>
                 <td><?= $c['sign_time'] !== '' ? xclean($c['sign_time']) : '—' ?></td>
                 <td class="nowrap">
                     <a class="btn small gray" href="<?= site_url('admin/contract_view.php?id=' . $cid) ?>">查看</a>
+                    <?php if (($c['sign_snapshot'] ?? '') !== ''): ?>
+                        <!-- 存证快照入口：签署留痕的只读 HTML，仅后台登录可打开 -->
+                        <a class="btn small" href="<?= site_url('admin/contract_snapshot.php?id=' . $cid) ?>"
+                           target="_blank" title="查看签署时的正文存证快照">存证</a>
+                    <?php endif; ?>
                     <?php if ($cst === 0): ?>
                         <button type="button" class="small" data-copy="<?= xclean($link) ?>">复制签署链接</button>
                         <a class="btn small gray" href="<?= site_url('admin/contract_do.php?act=void&id=' . $cid . '&csrf_token=' . csrf_token()) ?>"
                            onclick="return confirm('确认作废这份待签署合同？作废后链接立即失效。')">作废</a>
                     <?php elseif ($cst === 1): ?>
-                        <a class="btn small" href="<?= site_url('admin/contract_do.php?act=confirm&id=' . $cid . '&csrf_token=' . csrf_token()) ?>"
-                           onclick="return confirm('确认甲方已盖章、合同生效？')">确认生效</a>
+                        <?php if (contract_agency_signed($c)): ?>
+                            <a class="btn small" href="<?= site_url('admin/contract_do.php?act=confirm&id=' . $cid . '&csrf_token=' . csrf_token()) ?>"
+                               onclick="return confirm('确认甲方已加盖公章、合同生效？')">确认生效</a>
+                        <?php else: ?>
+                            <!-- 只有乙方签名、没有甲方经办人签名时不给「确认生效」按钮，避免绕过签署环节 -->
+                            <a class="btn small orange" href="<?= site_url('admin/contract_view.php?id=' . $cid . '#agencySign') ?>"
+                               title="合同须双方签署，请先在详情页完成甲方经办人签名">签经办人</a>
+                        <?php endif; ?>
                         <a class="btn small gray" href="<?= site_url('admin/contract_view.php?id=' . $cid . '&print=1') ?>">打印</a>
                         <a class="btn small gray" href="<?= site_url('admin/contract_do.php?act=void&id=' . $cid . '&csrf_token=' . csrf_token()) ?>"
                            onclick="return confirm('确认作废该合同？')">作废</a>
                     <?php elseif ($cst === 2): ?>
                         <a class="btn small gray" href="<?= site_url('admin/contract_view.php?id=' . $cid . '&print=1') ?>">打印</a>
+                        <a class="btn small" href="<?= site_url('admin/contract_do.php?act=renew&id=' . $cid . '&csrf_token=' . csrf_token()) ?>"
+                           onclick="return confirm('按原合同金额与课时生成续签合同（周期顺延、套用现行模板）？原合同保留不动。')">续签</a>
                         <a class="btn small gray" href="<?= site_url('admin/contract_do.php?act=void&id=' . $cid . '&csrf_token=' . csrf_token()) ?>"
                            onclick="return confirm('确认作废该合同？已生效合同作废后仍保留记录。')">作废</a>
                     <?php else: ?>
@@ -138,7 +158,7 @@ require __DIR__ . '/header.php';
     <?= pager_html($listTotal, $listPer, $listPage) ?>
 
     <p style="color:#888;font-size:12px;margin-top:10px">
-        流程：发起签约 → 家长打开签署链接并手写签名 → 后台核对后「确认生效」→ 打印存档。
+        流程：发起签约 → 家长打开签署链接并手写签名 → 后台「签经办人」录入甲方经办人签名 → 「确认生效」（盖章）→ 打印存档。
         签署链接含一次性令牌，仅对「待签署」合同有效，可随时作废。
     </p>
 </div>

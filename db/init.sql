@@ -9,6 +9,8 @@ CREATE TABLE IF NOT EXISTS users (
     password    TEXT    NOT NULL,                            -- 密码哈希（password_hash）
     realname    TEXT    NOT NULL DEFAULT '',                  -- 真实姓名
     status      INTEGER NOT NULL DEFAULT 1,                  -- 状态：1启用 0禁用
+    role        TEXT    NOT NULL DEFAULT 'super',            -- 角色：super超管 / custom自定义
+    perms       TEXT    NOT NULL DEFAULT '',                  -- 细粒度权限JSON数组（role=custom时生效）
     created_at  TEXT    NOT NULL                            -- 创建时间
 );
 
@@ -48,9 +50,35 @@ CREATE TABLE IF NOT EXISTS coach (
     birthday    TEXT    NOT NULL DEFAULT '',                 -- 出生日期 YYYY-MM-DD；⚠️ 年龄由它现算，不落库
     level       TEXT    NOT NULL DEFAULT '',                 -- 级别（自由文本）
     job_type    INTEGER NOT NULL DEFAULT 0,                  -- 任职类型：0未设置 1专职 2兼职（仅管理员可设）
+    can_sign_agreement INTEGER NOT NULL DEFAULT 0,           -- 账号权限：是否可签署合作协议（管理员勾选授权，默认否）
     created_at  TEXT    NOT NULL,                            -- 创建时间
     updated_at  TEXT    NOT NULL DEFAULT ''                   -- 更新时间
 );
+
+-- ============ 3.5 coach_agreement 教练合作协议表 ============
+CREATE TABLE IF NOT EXISTS coach_agreement (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    coach_id      INTEGER NOT NULL,                          -- 教练ID
+    no            TEXT    NOT NULL,                          -- 协议编号
+    title         TEXT    NOT NULL,
+    content       TEXT    NOT NULL,
+    status        INTEGER NOT NULL DEFAULT 0,                -- 0待签 1已签 3作废
+    token         TEXT    NOT NULL UNIQUE,
+    expire_at     TEXT,
+    sign_name     TEXT,
+    sign_image    TEXT,
+    sign_ip       TEXT,
+    sign_time     TEXT,
+    sign_ua       TEXT,
+    sign_snapshot TEXT,
+    content_hash  TEXT,
+    remark        TEXT,
+    created_by    TEXT,
+    created_at    TEXT    NOT NULL,
+    updated_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_ca_coach ON coach_agreement(coach_id);
+CREATE INDEX IF NOT EXISTS idx_ca_token ON coach_agreement(token);
 
 -- ============ 4. court 场地表 ============
 CREATE TABLE IF NOT EXISTS court (
@@ -103,6 +131,7 @@ CREATE TABLE IF NOT EXISTS lesson_log (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,            -- 主键
     student_id  INTEGER NOT NULL,                            -- 学员ID
     schedule_id INTEGER,                                     -- 关联排课ID（上课消耗/请假返还时填写）
+    contract_id INTEGER NOT NULL DEFAULT 0,                   -- 归属合同ID（0=未归属/散单；扣课时按先进先出落到有效合同）
     change_num  INTEGER NOT NULL,                            -- 课时变动数（正加负扣）
     type        TEXT    NOT NULL,                             -- 类型：续费/上课消耗/退费返还/管理员调整
     remark      TEXT    NOT NULL DEFAULT '',                  -- 备注
@@ -136,9 +165,34 @@ CREATE TABLE IF NOT EXISTS leave_apply (
     audit_status INTEGER NOT NULL DEFAULT 0,                 -- 审核：0待审 1通过 2驳回
     audit_by    TEXT    NOT NULL DEFAULT '',                 -- 审核人
     audit_time  TEXT    NOT NULL DEFAULT '',                 -- 审核时间
+    makeup_schedule_id INTEGER NOT NULL DEFAULT 0,           -- 补课排课ID（0=未安排）
+    makeup_at   TEXT    NOT NULL DEFAULT '',                 -- 补课安排时间
     created_at  TEXT    NOT NULL,                            -- 创建时间
     FOREIGN KEY (schedule_id) REFERENCES schedule(id),
     FOREIGN KEY (student_id) REFERENCES student(id)
+);
+
+-- ============ 退费申请（审批流） ============
+-- 一条 = 一次退费请求，从「申请」走到「通过/驳回」，通过后才会生成 finance 退费记录。
+-- 为什么单独立表：财务页的退费是「已决定，去执行」，这里留的是「谁提的、谁批的、批了什么」。
+CREATE TABLE IF NOT EXISTS refund_apply (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,            -- 主键
+    student_id  INTEGER NOT NULL,                            -- 学员ID
+    contract_id INTEGER NOT NULL DEFAULT 0,                   -- 关联合同ID（0=散单退费）
+    amount      REAL    NOT NULL,                             -- 申请退费金额
+    lessons     INTEGER NOT NULL DEFAULT 0,                   -- 同时扣减的课时数
+    pay_type    TEXT    NOT NULL DEFAULT '微信',              -- 退款方式
+    reason      TEXT    NOT NULL DEFAULT '',                  -- 退费原因
+    status      INTEGER NOT NULL DEFAULT 0,                   -- 0待审 1已退款 2已驳回 3已撤销
+    apply_by    TEXT    NOT NULL DEFAULT '',                  -- 申请人
+    apply_at    TEXT    NOT NULL,                             -- 申请时间
+    audit_by    TEXT    NOT NULL DEFAULT '',                  -- 审批人
+    audit_at    TEXT    NOT NULL DEFAULT '',                  -- 审批时间
+    audit_note  TEXT    NOT NULL DEFAULT '',                  -- 审批意见
+    finance_id  INTEGER NOT NULL DEFAULT 0,                   -- 通过后生成的财务记录ID
+    created_at  TEXT    NOT NULL,                             -- 创建时间
+    FOREIGN KEY (student_id) REFERENCES student(id)
+    -- contract_id 不加外键：0 = 散单退费，SQLite 外键无法把 0 当空值
 );
 
 -- ============ 10. notice_user 站内消息表 ============
@@ -340,6 +394,14 @@ CREATE TABLE IF NOT EXISTS contract (
     sign_snapshot TEXT    NOT NULL DEFAULT '',              -- 签署存证快照路径 upload/contract/ct_*.html
     confirm_by    TEXT    NOT NULL DEFAULT '',              -- 确认生效的操作人（管理员账号名）
     confirm_time  TEXT    NOT NULL DEFAULT '',              -- 确认生效时间
+    agency_sign_name  TEXT NOT NULL DEFAULT '',             -- 甲方经办人姓名（合同须由经办人本人签名，非账号名）
+    agency_sign_image TEXT NOT NULL DEFAULT '',             -- 甲方经办人手写签名图路径 upload/sign/agency_*.jpg（≤20KB）
+    agency_sign_time  TEXT NOT NULL DEFAULT '',             -- 甲方经办人签名时间
+    agency_sign_ip    TEXT NOT NULL DEFAULT '',             -- 甲方经办人签名来源IP（电子签名留痕）
+    template_ver      TEXT NOT NULL DEFAULT '',             -- 发起时套用的模板版本（如 v1.5，便于核对条款依据）
+    lesson_minutes    INTEGER NOT NULL DEFAULT 0,           -- 约定单课时长（分钟），排课与结算核对用
+    start_date    TEXT    NOT NULL DEFAULT '',              -- 培训期限起（正文 {{start_date}}，续签按此顺延）
+    end_date      TEXT    NOT NULL DEFAULT '',              -- 培训期限止
     void_reason   TEXT    NOT NULL DEFAULT '',              -- 作废原因
     remark        TEXT    NOT NULL DEFAULT '',              -- 备注（教练/场地等补充说明）
     created_by    TEXT    NOT NULL DEFAULT '',              -- 发起人（管理员账号名）
@@ -447,6 +509,9 @@ CREATE INDEX IF NOT EXISTS idx_finance_type      ON finance(type);
 CREATE INDEX IF NOT EXISTS idx_leave_schedule    ON leave_apply(schedule_id);
 CREATE INDEX IF NOT EXISTS idx_leave_student     ON leave_apply(student_id);
 CREATE INDEX IF NOT EXISTS idx_leave_audit       ON leave_apply(audit_status);
+CREATE INDEX IF NOT EXISTS idx_refund_status     ON refund_apply(status, created_at);
+CREATE INDEX IF NOT EXISTS idx_refund_student    ON refund_apply(student_id);
+CREATE INDEX IF NOT EXISTS idx_refund_contract   ON refund_apply(contract_id);
 CREATE INDEX IF NOT EXISTS idx_notice_student    ON notice_user(student_id);
 CREATE INDEX IF NOT EXISTS idx_notice_read       ON notice_user(is_read);
 CREATE INDEX IF NOT EXISTS idx_oplog_admin       ON operation_log(admin_id);
@@ -901,9 +966,108 @@ BEGIN
     UPDATE student SET updated_at = datetime('now', '+8 hours') WHERE id = OLD.id;
 END;
 
+-- ============ 触发器：排课双写字段（CSV 首值）自动对齐 ============
+-- student_id / coach_id 只是 student_ids / coach_ids 的首值副本（兼容旧的单值关联查询）。
+-- 页面代码一旦漏写就会与 CSV 不一致，这里在写入后统一按首值纠正。
+CREATE TRIGGER IF NOT EXISTS tr_schedule_first_ins
+AFTER INSERT ON schedule
+BEGIN
+    UPDATE schedule
+       SET student_id = CASE WHEN NEW.student_ids <> ''
+                             THEN CAST(substr(NEW.student_ids, 1, instr(NEW.student_ids || ',', ',') - 1) AS INTEGER)
+                             ELSE NEW.student_id END,
+           coach_id   = CASE WHEN NEW.coach_ids <> ''
+                             THEN CAST(substr(NEW.coach_ids, 1, instr(NEW.coach_ids || ',', ',') - 1) AS INTEGER)
+                             ELSE NEW.coach_id END
+     WHERE id = NEW.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS tr_schedule_first_upd
+AFTER UPDATE OF student_ids, coach_ids ON schedule
+BEGIN
+    UPDATE schedule
+       SET student_id = CASE WHEN NEW.student_ids <> ''
+                             THEN CAST(substr(NEW.student_ids, 1, instr(NEW.student_ids || ',', ',') - 1) AS INTEGER)
+                             ELSE NEW.student_id END,
+           coach_id   = CASE WHEN NEW.coach_ids <> ''
+                             THEN CAST(substr(NEW.coach_ids, 1, instr(NEW.coach_ids || ',', ',') - 1) AS INTEGER)
+                             ELSE NEW.coach_id END
+     WHERE id = NEW.id;
+END;
+
 -- ============ 依赖「后加列」的索引（务必放在文件最后） ============
 -- 老库执行本文件时，schedule.template_id 这一步还不存在（列由 config.php 的
 -- ensure_schema 在 exec 之后 ALTER 补上）。若把该索引写在中间，多语句 exec 会在
 -- 这一句报错并中断，导致后面的触发器全部建不出来。放在最后可把影响限制在索引本身，
 -- 且 ensure_schema 会在补列后重新补建该索引。
 CREATE INDEX IF NOT EXISTS idx_schedule_tpl      ON schedule(template_id);
+-- lesson_log.contract_id 同样是后加列：合同页按合同汇总「已消耗课时」要用
+CREATE INDEX IF NOT EXISTS idx_lesson_contract   ON lesson_log(contract_id);
+
+-- ============ 20. tax_setting 税务参数表 ============
+-- 键值对存储，便于政策调整时只改参数、不改代码。
+-- 所有税率均可在后台「税务申报」页面维护，默认值仅代表录入时的现行政策。
+CREATE TABLE IF NOT EXISTS tax_setting (
+    skey        TEXT PRIMARY KEY,                             -- 参数键名
+    sval        TEXT NOT NULL DEFAULT '',                     -- 参数值（文本，读取时按类型转换）
+    updated_at  TEXT NOT NULL DEFAULT ''                      -- 最后修改时间
+);
+
+-- ============ 21. tax_return 纳税申报台账表 ============
+-- 每个申报期（月/季）一条记录；(period_type, period) 唯一，重复保存即更新。
+-- 金额类字段全部保留 2 位小数；税率按百分数存储（如 6 表示 6%）。
+CREATE TABLE IF NOT EXISTS tax_return (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,        -- 主键
+    period_type     TEXT    NOT NULL DEFAULT 'month',         -- 申报周期：month=按月 / quarter=按季
+    period          TEXT    NOT NULL,                         -- 所属期：2026-10 或 2026-Q4
+    taxpayer_type   TEXT    NOT NULL DEFAULT 'small',         -- 纳税人类型快照：small=小规模 / general=一般
+    pay_total       REAL    NOT NULL DEFAULT 0,               -- 当期缴费（含税）
+    refund_total    REAL    NOT NULL DEFAULT 0,               -- 当期退费（含税，正数）
+    net_revenue     REAL    NOT NULL DEFAULT 0,               -- 净收入（含税）= 缴费 - 退费
+    sales_ex_tax    REAL    NOT NULL DEFAULT 0,               -- 不含税销售额
+    vat_rate        REAL    NOT NULL DEFAULT 0,               -- 适用征收率/税率（%）
+    vat_output      REAL    NOT NULL DEFAULT 0,               -- 销项税额/应纳税额（免税前）
+    input_tax       REAL    NOT NULL DEFAULT 0,               -- 本期进项税额（一般纳税人手工录入）
+    carry_in        REAL    NOT NULL DEFAULT 0,               -- 上期留抵税额
+    vat_payable     REAL    NOT NULL DEFAULT 0,               -- 本期应纳增值税
+    carry_out       REAL    NOT NULL DEFAULT 0,               -- 期末留抵结转下期
+    vat_exempt      INTEGER NOT NULL DEFAULT 0,               -- 是否享受小规模免税：0否 1是
+    city_tax        REAL    NOT NULL DEFAULT 0,               -- 城市维护建设税
+    edu_tax         REAL    NOT NULL DEFAULT 0,               -- 教育费附加
+    local_edu_tax   REAL    NOT NULL DEFAULT 0,               -- 地方教育附加
+    surtax_amount   REAL    NOT NULL DEFAULT 0,               -- 附加税费合计（已含减半优惠）
+    surtax_halve    INTEGER NOT NULL DEFAULT 0,               -- 是否适用「六税两费」减半：0否 1是
+    cit_mode        TEXT    NOT NULL DEFAULT 'revenue',       -- 企业所得税方式：none/revenue/profit
+    cit_taxable     REAL    NOT NULL DEFAULT 0,               -- 应纳税所得额（测算）
+    cit_rate        REAL    NOT NULL DEFAULT 0,               -- 企业所得税实际税负（%）
+    cit_amount      REAL    NOT NULL DEFAULT 0,               -- 企业所得税（季度预缴测算）
+    total_tax       REAL    NOT NULL DEFAULT 0,               -- 本期税费合计
+    status          INTEGER NOT NULL DEFAULT 0,               -- 状态：0未申报 1已申报 2已缴款
+    declare_no      TEXT    NOT NULL DEFAULT '',              -- 申报流水号/税票号
+    paid_at         TEXT    NOT NULL DEFAULT '',              -- 缴款日期
+    remark          TEXT    NOT NULL DEFAULT '',              -- 备注
+    created_by      TEXT    NOT NULL DEFAULT '',              -- 创建人
+    created_at      TEXT    NOT NULL DEFAULT '',              -- 创建时间
+    updated_at      TEXT    NOT NULL DEFAULT ''               -- 最后更新时间
+);
+
+-- 申报台账唯一约束：同一周期同一所属期只允许一条，重复保存走 UPSERT
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tax_return_uniq ON tax_return(period_type, period);
+-- 按所属期倒序展示台账
+CREATE INDEX IF NOT EXISTS idx_tax_return_period ON tax_return(period);
+-- 按状态筛选（未申报/已申报/已缴款）
+CREATE INDEX IF NOT EXISTS idx_tax_return_status ON tax_return(status);
+
+-- ============ 外键列索引补齐（2026-12-13）============
+-- 这几列有外键但没索引：删课程/场地/学员/教练时 SQLite 要全表扫子表做引用检查。
+-- 与 lib/schema.php 中的同名索引保持一致（两处都要改，否则新建库与升级库结构不一致）。
+CREATE INDEX IF NOT EXISTS idx_trial_course ON trial_book(course_id);
+CREATE INDEX IF NOT EXISTS idx_tpl_course ON schedule_template(course_id);
+CREATE INDEX IF NOT EXISTS idx_tpl_court ON schedule_template(court_id);
+CREATE INDEX IF NOT EXISTS idx_tpl_student ON schedule_template(student_id);
+CREATE INDEX IF NOT EXISTS idx_tpl_coach ON schedule_template(coach_id);
+-- 合同到期提醒按「状态 + 到期时间」筛，合成索引可整段走范围扫描
+CREATE INDEX IF NOT EXISTS idx_contract_status_expire ON contract(status, expire_at);
+-- 合同列表的「按状态筛」「按学员查合同」，与线上库保持一致（否则新装站点会退化成全表扫描）
+CREATE INDEX IF NOT EXISTS idx_contract_status  ON contract(status);
+CREATE INDEX IF NOT EXISTS idx_contract_student ON contract(student_id);

@@ -271,8 +271,7 @@ function showNotice(id) {
 </div>
 
 <!-- 二维码：前端本地生成（static/js/qrcode.js），不请求任何在线接口 -->
-<script src="<?= site_url('static/js/qrcode.js') ?>"></script>
-<script src="<?= site_url('static/js/qr.js') ?>"></script>
+<script src="<?= site_url('static/js/qr-pack.js') ?>"></script>
 <script>
 function qrCourse(id, name) {
     var url = '<?= site_url('trial_book.php?course_id=') ?>' + id;

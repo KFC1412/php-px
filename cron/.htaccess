@@ -1,0 +1,27 @@
+# ============================================================
+# cron 目录安全策略：本目录只存放定时任务脚本，一律禁止通过 HTTP 访问
+#
+# 目录内容：
+#   cron/maintain.php     备份轮换 / 数据维护
+#   cron/contract_alert.php 合同到期提醒
+#   cron/sync_flush.php   同步队列推送
+#
+# 这些脚本设计上只应由服务器 cron / 计划任务以 CLI 方式调用，
+# 若允许网页直接访问，任何人刷新一次就会触发一轮备份/维护/推送，
+# 属于资源滥用与业务数据风险，故整体拒绝。
+#
+# ⚠️ 外部定时任务的 HTTP 触发入口是站点根目录的 cron.php（带密钥校验 + 频率限制），
+#    它以 CRON_HTTP_TRIGGERED 常量豁免本目录脚本的「仅限 CLI」检查后 include 执行。
+#    本目录对直接 HTTP 访问保持全拒，与根入口互不冲突。
+#
+# 注意：目录级保护必须写在本目录的 .htaccess 里，
+#       根目录 .htaccess 的 <FilesMatch> 只匹配文件名、匹配不到路径。
+# ============================================================
+
+<IfModule mod_authz_core.c>
+    Require all denied
+</IfModule>
+<IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+</IfModule>

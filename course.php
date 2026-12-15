@@ -41,8 +41,7 @@ require __DIR__ . '/header.php';
 </div>
 
 <!-- 二维码：前端本地生成（static/js/qrcode.js），不请求任何在线接口 -->
-<script src="<?= site_url('static/js/qrcode.js') ?>"></script>
-<script src="<?= site_url('static/js/qr.js') ?>"></script>
+<script src="<?= site_url('static/js/qr-pack.js') ?>"></script>
 <script>
 // 课程预约二维码：内容为带上 course_id 的预约链接，扫码后表单自动预选该课程
 function qrCourse(id, name) {

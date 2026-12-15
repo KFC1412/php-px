@@ -25,8 +25,9 @@ date_default_timezone_set('Asia/Shanghai');
 ini_set('display_errors', '0');
 ini_set('log_errors', '1');
 // PHP 运行错误日志也归到 logs/（与发信、定时任务日志同目录，便于一处排查）
+// 按日期分文件：php_error_YYYY-MM-DD.log，避免单个文件无限膨胀；跨天自动切换。
 if (!is_dir(__DIR__ . '/logs')) @mkdir(__DIR__ . '/logs', 0775, true);
-ini_set('error_log', __DIR__ . '/logs/php_error.log');
+ini_set('error_log', __DIR__ . '/logs/php_error_' . date('Y-m-d') . '.log');
 error_reporting(E_ALL);
 
 // 关闭页面缓存（防止后退看到已登出页面）
@@ -34,11 +35,101 @@ header('Cache-Control: no-store, no-cache, must-revalidate, post-check=0, pre-ch
 header('Pragma: no-cache');
 header('Expires: 0');
 
-// session安全配置
-ini_set('session.cookie_httponly', '1');     // cookie禁止JS读取
-ini_set('session.cookie_samesite', 'Lax');   // 防御CSRF
-ini_set('session.use_strict_mode', '1');      // 严格模式防会话固定
-ini_set('session.gc_maxlifetime', 14400);     // 会话超时4小时自动登出
+// 基础安全响应头（与缓存无关，纯防浏览器误判）
+//   nosniff：禁止浏览器猜 MIME（防上传文件被当成 HTML/JS 执行）
+//   SAMEORIGIN：禁止被第三方站点 iframe 套壳（防点击劫持）
+//   Referrer-Policy：跨站跳转不泄露站内路径（签署短链带着 token，泄露即等于拿到签署权限）
+header('X-Content-Type-Options: nosniff');
+header('X-Frame-Options: SAMEORIGIN');
+header('Referrer-Policy: same-origin');
+// HSTS：强制浏览器在 max-age 期内只用 HTTPS 访问（防 SSL 剥离中间人攻击）。
+// 仅在 HTTPS 请求时发送 —— 站点已由 .htaccess 强制 301 到 HTTPS，这里只补响应头。
+// ⚠️ max-age=31536000（1年）+ includeSubDomains：上线前确认全站 HTTPS 稳定，
+//    因为浏览器缓存期间无法回退 HTTP。本地 http 测试不会发此头。
+if (function_exists('req_is_https') && req_is_https()) {
+    header('Strict-Transport-Security: max-age=31536000; includeSubDomains');
+}
+
+// ============ 会话初始化（全站唯一入口）============
+// 以前这里直接 ini_set，而 config.php 末尾又自启了一次 session_start()：只要某条路径先开了会话，
+// 这几行就会被 PHP 判成「会话已激活、设置无效」静默丢弃（历史日志里 197 条
+// "Session ini settings cannot be changed" 就是这么来的）——等于 httponly / samesite
+// 在部分请求上形同虚设。现统一收敛：先设参数，再启动，全站只走这一个入口。
+function session_boot(): void {
+    if (session_status() === PHP_SESSION_ACTIVE) return;
+    ini_set('session.cookie_httponly', '1');    // cookie禁止JS读取
+    ini_set('session.cookie_samesite', 'Lax');  // 防御CSRF
+    ini_set('session.use_strict_mode', '1');    // 严格模式防会话固定
+    ini_set('session.gc_maxlifetime', 14400);   // 会话超时4小时自动登出
+    // ============ 三端 session 隔离 ============
+    // 默认 PHP 用同一个 PHPSESSID，导致同浏览器同域下「同时登录管理员和学员」会互相挤掉。
+    // 这里按请求脚本路径区分 cookie 名：
+    //   /admin/*  → PXADMIN    /coach/*  → PXCOACH
+    //   /student/* → PXSTU      /parent/* → PXPARENT
+    // 顶层入口文件（admin_login.php / coach_login.php / student_login.php / parent_login.php / *_do.php）
+    // 也归到对应端；公开签署页 contract_sign.php、API 入口 api.php 等保持 PHPSESSID 不动。
+    $script = (string)($_SERVER['SCRIPT_NAME'] ?? '');
+    $sessName = 'PHPSESSID';
+    if (strpos($script, '/admin/') !== false || preg_match('#/(admin_login|admin_login_do)\.php$#', $script)) {
+        $sessName = 'PXADMIN';
+    } elseif (strpos($script, '/coach/') !== false || preg_match('#/(coach_login|coach_login_do)\.php$#', $script)) {
+        $sessName = 'PXCOACH';
+    } elseif (strpos($script, '/student/') !== false || preg_match('#/(student_login|student_login_do)\.php$#', $script)) {
+        $sessName = 'PXSTU';
+    } elseif (strpos($script, '/parent/') !== false || preg_match('#/(parent_login|parent_login_do)\.php$#', $script)) {
+        $sessName = 'PXPARENT';
+    }
+    session_name($sessName);
+    session_set_cookie_params([
+        'lifetime' => 0,
+        'path'     => '/',
+        'httponly' => true,
+        'secure'   => req_is_https(),
+        'samesite' => 'Lax',
+    ]);
+    session_start();
+    // CSRF token 在会话打开时一次生成，并缓存到常量：页面渲染阶段就不必为了取 token
+    // 再把会话锁住（session_release 之后 csrf_token() 仍能返回同一个值）。
+    if (empty($_SESSION['csrf_token'])) $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+    $GLOBALS['__csrf_token'] = (string)$_SESSION['csrf_token'];
+}
+
+// 提前放掉会话文件锁：身份与权限读完就写回，后面的查库/渲染不再独占会话。
+// 同一账号开多个标签页、或扫码页在轮询时，请求不会再互相排队（这是「点了半天才出来」的主因）。
+function session_release(): void {
+    if (session_status() === PHP_SESSION_ACTIVE) session_write_close();
+}
+
+// 需要在会话里写东西时用它：自动补一次 session_boot（已释放则重新打开），避免裸写 $_SESSION 落空。
+function sess_set(string $key, $val): void {
+    session_boot();
+    $_SESSION[$key] = $val;
+}
+
+// ============ 输出压缩（gzip，纯传输层，与「缓存」无关）============
+// 宿主未开 mod_deflate 时由 PHP 兜底：只压文本类响应，跳过图片/文件下载、302 与已带编码的响应。
+// 11~50KB 的页面压到约 1/4，弱网与手机端首屏差异明显。
+function app_gzip_buffer(string $buf): string {
+    if ($buf === '' || strlen($buf) < 1024 || headers_sent()) return $buf;
+    $ctype = ''; $hasEnc = false; $hasLen = false;
+    foreach (headers_list() as $h) {
+        $lh = strtolower($h);
+        if (strpos($lh, 'content-type:') === 0)       $ctype = trim(substr($h, 13));
+        elseif (strpos($lh, 'content-encoding:') === 0) $hasEnc = true;
+        elseif (strpos($lh, 'content-length:') === 0)   $hasLen = true;
+    }
+    if ($hasEnc || $hasLen) return $buf;
+    if ($ctype !== '' && !preg_match('#^(text/|application/(json|javascript|xml)|image/svg)#i', $ctype)) return $buf;
+    if (function_exists('gzencode') === false) return $buf;
+    header('Content-Encoding: gzip');
+    header('Vary: Accept-Encoding');
+    return gzencode($buf, 6);
+}
+// 注意：只排除 CLI（命令行脚本），php -S 也照常压缩，本地就能验证效果。
+if (PHP_SAPI !== 'cli'
+    && strpos((string)($_SERVER['HTTP_ACCEPT_ENCODING'] ?? ''), 'gzip') !== false) {
+    ob_start('app_gzip_buffer');
+}
 
 // ============ 协议判定 / 强制 HTTPS ============
 // 本请求是否经 HTTPS 到达。判定顺序：
@@ -74,7 +165,19 @@ if (FORCE_HTTPS && !in_array(PHP_SAPI, array('cli', 'cli-server'), true) && !req
 }
 
 // 数据库文件路径
-define('DB_FILE', __DIR__ . '/db/badminton.db');
+// 加 defined 保护：命令行脚本 / 自检工具可以先 define 一份临时库再 require 本文件，
+// 避免为了跑测试去碰线上库（Web 请求里没人预先定义，行为完全一致）。
+if (!defined('DB_FILE')) define('DB_FILE', __DIR__ . '/db/badminton.db');
+
+// ============ 库结构版本（schema 版本号，唯一真源）============
+// db() 每次请求只用 1 条 PRAGMA user_version 判断库结构是否需要升级，
+// 不再做 8~9 条 sqlite_master / PRAGMA 体检。
+// ⚠️ 改动表结构（加表 / 加列 / 加索引 / 改触发器）时：改 lib/schema.php，并把这里 +1，
+//    然后执行 php db/upgrade.php（它会补结构并把 user_version 写回）。
+// ⚠️ 2026-12-15：库里的 user_version 曾虚高到 6，而结构实际停在「补课字段之前」，
+//    导致自动升级永远不触发。本次同时新增 refund_apply 表与 leave_apply 两个补课列，
+//    版本直接跳到 7，让升级实实在在地跑一次（升级后 user_version 与结构重新对齐）。
+define('SCHEMA_VER', 9);   // v9：contract 落库 start_date/end_date（续签要按原周期顺延）
 // 上传目录路径
 define('UPLOAD_DIR', __DIR__ . '/upload/');
 // 上传图片最大尺寸（字节）20KB
@@ -121,79 +224,28 @@ function db() {
         $pdo->exec('PRAGMA foreign_keys = ON');
         // 开启WAL模式提升并发读写
         $pdo->exec('PRAGMA journal_mode = WAL');
-        // 注意：sync_suppress（同步抑制标记）是**主库常驻表**，不能建在 TEMP——
-        // SQLite 禁止触发器引用 temp 库的对象，建在 TEMP 会让 48 个变更捕获触发器全部报错。
-        // 它由 schema_core_ddl() 建出，并已纳入下面的 need 自检清单。
-        // 自检：关键表 + 必需增量列是否齐全；不满足则跑 ensure_schema 修复
-        // 注意1：避免循环 require，使用独立的 ensure_schema 函数
-        // 注意2：PRAGMA table_info 的列顺序是 (cid, name, type, notnull, dflt_value, pk)，
-        //        取列名必须用 array_column(..., 'name')。
-        //        这里曾经写成 fetchAll(PDO::FETCH_COLUMN)，拿到的是 cid(0,1,2…)，
-        //        于是 in_array('student_ids', $cols) 永远为假 —— 既让「缺列检测」形同虚设，
-        //        又导致每次请求都白跑一遍 ensure_schema（整份 init.sql 反复 exec）。
-        $need = [
-            // coach 的三列都是「后来才有」的：password/updated_at 让教练能登录（老库没有），
-            // hour_rate 是课酬结算用的课时费单价。老库缺任意一列都算「需要自修复」。
-            // student/coach 的 gender/birthday/level（教练另有 job_type）同样是后加的档案字段。
-            'users' => [], 'student' => ['gender', 'birthday', 'level', 'guardian_name', 'guardian_relation', 'guardian_phone', 'email'],
-            'coach' => ['password', 'updated_at', 'hour_rate', 'gender', 'birthday', 'level', 'job_type', 'email'],
-            'court' => [], 'course' => [],
-            'schedule' => ['student_ids', 'coach_ids', 'template_id', 'sign_mode', 'direct_sign'],
-            // finance 的两列是「合同↔缴费」联动新增的：contract_id 归属合同、lessons 记本次课时数。
-            // 不列入自检，老库会一直缺列，缴费写入直接报 "no such column"。
-            'lesson_log' => [], 'finance' => ['contract_id', 'lessons'],
-            'leave_apply' => ['audit_status', 'audit_by', 'audit_time'], 'notice_user' => [], 'operation_log' => [],
-            'web_content' => ['image', 'link_url'], 'web_file' => ['sort'],
-            'trial_book' => [], 'web_setting' => [], 'message' => [],
-            'coach_settle' => [], 'schedule_template' => [], 'attendance' => [], 'att_code_try' => [],
-            // Supabase 同步辅助表（lib/sync.php）：老库缺这几张会让后台同步页打不开，纳入自愈。
-            // ⚠️ sync_suppress 尤其不能缺：48 个变更捕获触发器的 WHEN 子句都引用它，
-            //    一旦缺失，任何一次业务写入都会因触发器求值失败而报错回滚。
-            'sync_meta' => [], 'sync_log' => [], 'sync_conflict' => [], 'sync_queue' => [],
-            'sync_suppress' => [],
-            // 合同签约（2026-12-10 新增）：合同模板 + 合同记录。
-            // 两表都不进 lib/sync.php 的逐行同步清单（含签名与个人信息，只留本地）。
-            'contract_template' => [],
-            // 2026-12-11：未成年人合同新增「是否需监护人代签 + 监护人姓名/关系/电话」四列，
-            // 老库缺列时靠这里的列自检触发 ensure_schema 补列（CREATE TABLE IF NOT EXISTS 不会补列）。
-            'contract' => ['is_minor', 'guardian_name', 'guardian_relation', 'guardian_phone',
-                          'content_hash', 'sign_ua', 'sign_snapshot'],
-            // 登录防护（账号维度失败计数，落库防止清 Cookie 绕过）
-            'login_guard' => [],
-        ];
-        $tbls = $pdo->query("SELECT name FROM sqlite_master WHERE type='table'")->fetchAll(PDO::FETCH_COLUMN);
-        $needFix = (bool)array_diff(array_keys($need), $tbls);
-        if (!$needFix) {
-            foreach ($need as $t => $cols) {
-                if (!$cols) continue;
-                $have = array_column($pdo->query("PRAGMA table_info(\"{$t}\")")->fetchAll(), 'name');
-                if (array_diff($cols, $have)) { $needFix = true; break; }
-            }
-        }
-        // 依赖「后加列」的索引也要自检：老库缺列时 init.sql 里那句 CREATE INDEX 会失败，
-        // 只能由 ensure_schema 在补列后补建，因此这里把索引存在性一并纳入判定。
-        // idx_settle_uniq / idx_att_uniq 是「同一教练同月只能有一张结算单」「同一节课同一学员
-        // 只能有一条考勤」的唯一约束，缺了会出现重复数据，属于必须自愈的对象。
-        if (!$needFix) {
-            $idxs = $pdo->query("SELECT name FROM sqlite_master WHERE type='index'")->fetchAll(PDO::FETCH_COLUMN);
-            if (array_diff(['idx_schedule_tpl', 'idx_settle_uniq', 'idx_att_uniq'], $idxs)) $needFix = true;
-        }
-        // 触发器自检：student.remain_lesson 完全依赖这 4 个触发器回算，
-        // 少任何一个都会让课时静默算错（页面上看不出任何报错），必须纳入自愈范围。
-        // 另外还要确认「实时差异推送」的变更捕获触发器在（16 张表 × 增/改/删 = 48 个）：
-        // 缺了会让本地改动静默同步不上云端，同样看不出异常。抽首尾两个表名 + 总数下限来判。
-        if (!$needFix) {
-            $trs = $pdo->query("SELECT name FROM sqlite_master WHERE type='trigger'")->fetchAll(PDO::FETCH_COLUMN);
-            $needTr = ['tr_lesson_log_insert', 'tr_lesson_log_delete', 'tr_lesson_log_update', 'tr_student_update',
-                       'tr_syncq_student_ins', 'tr_syncq_student_upd', 'tr_syncq_student_del',
-                       'tr_syncq_message_ins', 'tr_syncq_message_del'];
-            if (array_diff($needTr, $trs) || count($trs) < 52) $needFix = true;
-        }
-        if ($needFix) {
-            // 关键表缺失，调用建表修复函数（不再 require init.php，避免循环依赖）
+        // 性能参数（每次连接按需设置，不改库文件）：
+        //   cache_size=-16000 → 16MB 页缓存（默认 2MB，几千条流水后报表明显吃紧）
+        //   mmap_size        → 256MB 内存映射读，整库 520KB 可全驻内存
+        //   temp_store       → 排序/临时表放内存（报表分组统计受益）
+        //   synchronous      → WAL 下用 NORMAL：断电最多丢最后一个事务，不会损库
+        $pdo->exec('PRAGMA cache_size = -16000');
+        $pdo->exec('PRAGMA mmap_size = 268435456');
+        $pdo->exec('PRAGMA temp_store = MEMORY');
+        $pdo->exec('PRAGMA synchronous = NORMAL');
+        $pdo->exec('PRAGMA busy_timeout = 60000');
+        // ── 库结构版本检查（请求路径只做这一件事）──────────────────────────────
+        // 以前这里每次请求都跑 8~9 条 sqlite_master / PRAGMA 体检，缺表还要在请求里跑整套建表
+        // DDL（WAL 下与业务写入抢锁，是 database is locked 的来源之一）。现改为 user_version
+        // 版本号：正常请求只多 1 条 PRAGMA（约 0.01ms）；建表 / 补列 / 补索引统一在
+        // lib/schema.php 里，由 db/upgrade.php 主动执行，或库版本落后时按需加载一次。
+        // ⚠️ 改表结构时：改 lib/schema.php 的 DDL，并把下面的 SCHEMA_VER 加 1，然后跑 db/upgrade.php。
+        $ver = (int)$pdo->query('PRAGMA user_version')->fetchColumn();
+        if ($ver < SCHEMA_VER) {
+            require_once __DIR__ . '/lib/schema.php';
             ensure_schema($pdo);
-        }
-    }
+            $pdo->exec('PRAGMA user_version = ' . SCHEMA_VER);
+        }    }
     $GLOBALS['__pdo'] = $pdo;
     return $pdo;
 }
@@ -206,736 +258,19 @@ function db_release(): void {
     unset($GLOBALS['__pdo']);
 }
 
-/**
- * 把整份建表脚本切成「可单独执行」的语句数组。
- *
- * 为什么需要它：SQLite 的 PDO::exec() 执行多语句时，只要有一条报错就 **静默中断**，
- * 后面的语句一条都不执行（实测：`CREATE TABLE a; CREATE INDEX bad ON a(zzz); CREATE TABLE c;`
- * 跑完只有 a 建出来，c 被整条跳过）。老库上很容易踩到 —— 例如缺某一列让某条 CREATE INDEX
- * 报错，于是「后面所有建表与触发器统统建不出来」，而外层 try/catch 又把原因吞掉，
- * 最终表现为某些页面莫名打不开/一片空白，排查极难。逐条执行 + 单条容错可彻底消除这种连带故障。
- *
- * ⚠️ CREATE TRIGGER ... BEGIN ... END; 的函数体内部含分号，必须整段取出，不能按分号硬切。
- */
-function schema_split_sql(string $sql): array {
-    if (trim($sql) === '') return [];
-    $out = []; $buf = ''; $inTrigger = false;
-    // ⚠️ 不能用 \R：非 UTF-8 模式下它会把汉字「内」(E5 86 85) 的 0x85 当换行，从中间切断文本
-    foreach (preg_split('/\r\n|\r|\n/', $sql) as $line) {
-        $t = trim($line);
-        if (!$inTrigger && ($t === '' || strpos($t, '--') === 0)) continue;   // 丢弃空行与注释
-        $buf .= $line . "\n";
-        if (!$inTrigger && preg_match('/^\s*CREATE\s+TRIGGER\b/i', $buf)) { $inTrigger = true; }
-        if ($inTrigger) {
-            // 触发器体到独占一行的 END; 结束
-            if (preg_match('/^\s*END\s*;\s*$/i', $line)) { $out[] = trim($buf); $buf = ''; $inTrigger = false; }
-            continue;
-        }
-        if (preg_match('/;\s*$/', $line)) { $out[] = trim($buf); $buf = ''; }
-    }
-    if (trim($buf) !== '') $out[] = trim($buf);
-    return $out;
-}
-
-
-/**
- * 「实时差异推送」的变更队列表 + 变更捕获触发器（每表 INSERT / UPDATE / DELETE 各一个）。
- *
- * 【为什么需要】
- *   全量/定时同步天生有延迟。要做到「本地一改，云端立刻可见」，就必须在写入发生的那一刻
- *   把「哪张表、哪一行、发生了什么」记下来。触发器是唯一「零业务侵入」的捕获方式：
- *   不改任何业务代码，只要往表里写一行，SQLite 就自动入队，再由
- *   lib/sync.php::sync_flush_queue() 按表批量推送到 Supabase。
- *
- * 【为什么用 TEMP 表做抑制开关】
- *   同步把云端的行写回本地时，同样会触发这些触发器。若不抑制，就会「把刚从云端拉下来的
- *   数据立刻又推回云端」，甚至来回覆盖。TEMP 表是「连接级」的（每个 PHP 连接各一份），
- *   于是 A 请求在做同步时，B 请求的正常业务写入不会被误抑制 —— 这是常驻表做不到的。
- *   ⚠️ sync_suppress 必须由 db() 在建立连接时就创建（见 db() 内的 CREATE TEMP TABLE）。
- *      实测：TEMP 表不存在时触发器会直接抛 `no such table: main.sync_suppress`，
- *      连带整个写操作失败回滚 —— 所以那句看似不起眼的建表语句是「不可省略」的。
- *
- * 【同一行改多次为什么只留一条】
- *   sync_queue 上有 UNIQUE(tbl, rid)，触发器用 UPSERT 覆盖：一秒钟改十次也只留一条，
- *   推送时按 id 读本地最新值，天然去重、天然合并。
- *
- * 【删除为什么记 op='del'】
- *   云端行不能物理删（否则无法区分「真的删了」和「还没推上去」），
- *   所以推送时只把云端对应行置 _deleted=true 墓碑，桌面端按 _deleted=false 过滤即可。
- */
-function sync_queue_table_list(): array
-{
-    // ⚠️ 必须与 lib/sync.php::sync_table_modes() 里 'row' 模式的表保持一致。
-    //    只捕获「逐行同步」的表：count 模式的日志/流水表（lesson_log / finance /
-    //    operation_log / att_code_try）只做总量校验、不做行搬运，入队没有意义。
-    //    注意 lesson_log 虽不在列表里，但它回算 student.remain_lesson 时会触发
-    //    student 上的触发器（实测：SQLite 默认 recursive_triggers=0 只禁止触发器自我递归，
-    //    跨表级联是正常激活的），所以「上课扣课时」也会实时同步到云端。
-    return [
-        'student', 'coach', 'court', 'course', 'schedule', 'leave_apply',
-        'notice_user', 'trial_book', 'web_content', 'web_file', 'web_setting',
-        'coach_settle', 'schedule_template', 'attendance', 'users', 'message',
-    ];
-}
-
-function sync_queue_ddl(): array
-{
-    $out = [
-        // ---- 变更队列 ----
-        "CREATE TABLE IF NOT EXISTS sync_queue (
-            id         INTEGER PRIMARY KEY AUTOINCREMENT,
-            tbl        TEXT    NOT NULL,
-            rid        INTEGER NOT NULL,
-            op         TEXT    NOT NULL DEFAULT 'set',
-            created_at TEXT    NOT NULL DEFAULT '',
-            tries      INTEGER NOT NULL DEFAULT 0,
-            last_err   TEXT    NOT NULL DEFAULT '',
-            UNIQUE (tbl, rid)
-        )",
-        "CREATE INDEX IF NOT EXISTS idx_sync_queue_tbl ON sync_queue(tbl)",
-        // ---- 同步抑制标记（常驻表，**不是** TEMP 表）----
-        // ⚠️ 为什么不能用 TEMP 表：实测 SQLite 明确禁止触发器引用 temp 库的对象
-        //    （报错 "trigger xxx cannot reference objects in database temp"），
-        //    而 TEMP 表的元数据 sqlite_temp_master 也在 temp 库、同样引用不到。
-        //    所以这张表只能落在主库，并纳入 schema 自愈（缺了会让每次写操作都报错回滚）。
-        // ⚠️ 那跨连接会不会互相误抑制？不会。同步回写时开着事务、持有写锁，
-        //    别的请求的写会阻塞等待；等它拿到锁时，本表已随事务提交而清空。
-        //    这正是「SQLite 单写者」带来的天然隔离。
-        "CREATE TABLE IF NOT EXISTS sync_suppress (
-            tbl  TEXT PRIMARY KEY,
-            ts   TEXT NOT NULL DEFAULT ''
-        )",
-    ];
-
-    // 三个触发器共用同一段 WHEN 抑制条件与 UPSERT 语义，故程序化生成而非手抄 48 遍。
-    foreach (sync_queue_table_list() as $t) {
-        $out[] = "CREATE TRIGGER IF NOT EXISTS tr_syncq_{$t}_ins
-AFTER INSERT ON {$t}
-WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = '{$t}')
-BEGIN
-    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('{$t}', NEW.id, 'set', datetime('now','+8 hours'))
-    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
-END;";
-        $out[] = "CREATE TRIGGER IF NOT EXISTS tr_syncq_{$t}_upd
-AFTER UPDATE ON {$t}
-WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = '{$t}')
-BEGIN
-    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('{$t}', NEW.id, 'set', datetime('now','+8 hours'))
-    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
-END;";
-        $out[] = "CREATE TRIGGER IF NOT EXISTS tr_syncq_{$t}_del
-AFTER DELETE ON {$t}
-WHEN NOT EXISTS (SELECT 1 FROM sync_suppress WHERE tbl = '*' OR tbl = '{$t}')
-BEGIN
-    INSERT INTO sync_queue(tbl, rid, op, created_at) VALUES ('{$t}', OLD.id, 'del', datetime('now','+8 hours'))
-    ON CONFLICT(tbl, rid) DO UPDATE SET op = excluded.op, created_at = excluded.created_at, tries = 0, last_err = '';
-END;";
-    }
-    return $out;
-}
-
-
-/**
- * 完整 schema 的「可执行真源」（PHP 版）。
- *
- * ⚠️ 铁律：**每次改动数据库结构（db/init.sql），必须同步这里的自修复副本。**
- *    原因：部署到虚拟主机时，「代码全换新了、db/init.sql 还是旧版本（或 db/ 整个没上传）」是极常见的情况，
- *    此时只有 PHP 里的这份副本能把表建起来；全靠 init.sql 的话，用到新表的页面直接白屏。
- *    `.workbuddy/tests/schema_selfheal_e2e.py` 会做「空库自愈 vs 空库跑 init.sql」的结构一致性比对，
- *    两边不一致（漏表/漏列/漏索引/漏触发器）会直接测试失败，所以忘了同步会立刻被发现。
- *
- * db/init.sql 仍是「给人看的版本」（含逐列中文备注，后台「数据库管理」靠它展示字段说明），
- * 这里刻意不带备注，保持紧凑。
- *
- * 关键表 / 索引 / 触发器：
- *   表 20 张（users…attendance，另含 2026-12-10 新增的 contract_template / contract）｜
- *   索引 31 个（含唯一约束 idx_settle_uniq、idx_att_uniq、contract.no / contract.token）｜触发器 4 个（remain_lesson 回算）
- *   ＋ 实时同步的 sync_queue 表与 48 个变更捕获触发器（由 sync_queue_ddl() 生成）
- */
-function schema_core_ddl(): array {
-    return array_merge([
-        "CREATE TABLE IF NOT EXISTS users (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            username    TEXT    NOT NULL UNIQUE,
-            password    TEXT    NOT NULL,
-            realname    TEXT    NOT NULL DEFAULT '',
-            status      INTEGER NOT NULL DEFAULT 1,
-            created_at  TEXT    NOT NULL
-        )",
-        "CREATE TABLE IF NOT EXISTS student (
-            id            INTEGER PRIMARY KEY AUTOINCREMENT,
-            name          TEXT    NOT NULL,
-            phone         TEXT    NOT NULL UNIQUE,
-            email         TEXT    NOT NULL DEFAULT '',
-            password      TEXT    NOT NULL,
-            remain_lesson INTEGER NOT NULL DEFAULT 0,
-            status        INTEGER NOT NULL DEFAULT 1,
-            gender        INTEGER NOT NULL DEFAULT 0,
-            birthday      TEXT    NOT NULL DEFAULT '',
-            level         TEXT    NOT NULL DEFAULT '',
-            guardian_name     TEXT NOT NULL DEFAULT '',
-            guardian_relation TEXT NOT NULL DEFAULT '',
-            guardian_phone    TEXT NOT NULL DEFAULT '',
-            created_at    TEXT    NOT NULL,
-            updated_at    TEXT    NOT NULL
-        )",
-        "CREATE TABLE IF NOT EXISTS coach (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            name        TEXT    NOT NULL,
-            avatar      TEXT    NOT NULL DEFAULT '',
-            intro       TEXT    NOT NULL DEFAULT '',
-            skill       TEXT    NOT NULL DEFAULT '',
-            phone       TEXT    NOT NULL DEFAULT '',
-            email       TEXT    NOT NULL DEFAULT '',
-            password    TEXT    NOT NULL DEFAULT '',
-            hour_rate   REAL    NOT NULL DEFAULT 0,
-            status       INTEGER NOT NULL DEFAULT 1,
-            gender      INTEGER NOT NULL DEFAULT 0,
-            birthday    TEXT    NOT NULL DEFAULT '',
-            level       TEXT    NOT NULL DEFAULT '',
-            job_type    INTEGER NOT NULL DEFAULT 0,
-            created_at  TEXT    NOT NULL,
-            updated_at  TEXT    NOT NULL DEFAULT ''
-        )",
-        "CREATE TABLE IF NOT EXISTS court (
-            id             INTEGER PRIMARY KEY AUTOINCREMENT,
-            name           TEXT    NOT NULL,
-            type           TEXT    NOT NULL DEFAULT '室内',
-            status         INTEGER NOT NULL DEFAULT 1,
-            maintain_start TEXT    NOT NULL DEFAULT '',
-            maintain_end   TEXT    NOT NULL DEFAULT '',
-            created_at     TEXT    NOT NULL
-        )",
-        "CREATE TABLE IF NOT EXISTS course (
-            id         INTEGER PRIMARY KEY AUTOINCREMENT,
-            name       TEXT    NOT NULL,
-            type       TEXT    NOT NULL,
-            price      REAL    NOT NULL DEFAULT 0,
-            `desc`     TEXT    NOT NULL DEFAULT '',
-            created_at TEXT    NOT NULL
-        )",
-        "CREATE TABLE IF NOT EXISTS schedule (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            student_id  INTEGER NOT NULL,
-            coach_id    INTEGER NOT NULL,
-            student_ids TEXT    NOT NULL DEFAULT '',
-            coach_ids   TEXT    NOT NULL DEFAULT '',
-            template_id INTEGER NOT NULL DEFAULT 0,
-            court_id    INTEGER NOT NULL,
-            course_id   INTEGER NOT NULL,
-            start_time  TEXT    NOT NULL,
-            end_time    TEXT    NOT NULL,
-            status      INTEGER NOT NULL DEFAULT 0,
-            sign_mode   INTEGER NOT NULL DEFAULT 0,
-            direct_sign INTEGER NOT NULL DEFAULT 0,
-            remark      TEXT    NOT NULL DEFAULT '',
-            created_at  TEXT    NOT NULL,
-            updated_at  TEXT    NOT NULL,
-            FOREIGN KEY (student_id) REFERENCES student(id),
-            FOREIGN KEY (coach_id)   REFERENCES coach(id),
-            FOREIGN KEY (court_id)   REFERENCES court(id),
-            FOREIGN KEY (course_id)  REFERENCES course(id)
-        )",
-        "CREATE TABLE IF NOT EXISTS lesson_log (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            student_id  INTEGER NOT NULL,
-            schedule_id INTEGER,
-            change_num  INTEGER NOT NULL,
-            type        TEXT    NOT NULL,
-            remark      TEXT    NOT NULL DEFAULT '',
-            created_by  TEXT    NOT NULL DEFAULT '',
-            created_at  TEXT    NOT NULL,
-            FOREIGN KEY (student_id)  REFERENCES student(id),
-            FOREIGN KEY (schedule_id) REFERENCES schedule(id)
-        )",
-        "CREATE TABLE IF NOT EXISTS finance (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            student_id  INTEGER NOT NULL,
-            amount      REAL    NOT NULL,
-            type        TEXT    NOT NULL,
-            pay_type    TEXT    NOT NULL DEFAULT '现金',
-            remark      TEXT    NOT NULL DEFAULT '',
-            created_by  TEXT    NOT NULL DEFAULT '',
-            created_at  TEXT    NOT NULL,
-            FOREIGN KEY (student_id) REFERENCES student(id)
-        )",
-        "CREATE TABLE IF NOT EXISTS leave_apply (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            schedule_id INTEGER NOT NULL,
-            student_id  INTEGER NOT NULL,
-            reason      TEXT    NOT NULL,
-            audit_status INTEGER NOT NULL DEFAULT 0,
-            audit_by    TEXT    NOT NULL DEFAULT '',
-            audit_time  TEXT    NOT NULL DEFAULT '',
-            created_at  TEXT    NOT NULL,
-            FOREIGN KEY (schedule_id) REFERENCES schedule(id),
-            FOREIGN KEY (student_id) REFERENCES student(id)
-        )",
-        "CREATE TABLE IF NOT EXISTS notice_user (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            student_id  INTEGER NOT NULL,
-            title       TEXT    NOT NULL,
-            content     TEXT    NOT NULL,
-            is_read     INTEGER NOT NULL DEFAULT 0,
-            created_at  TEXT    NOT NULL,
-            FOREIGN KEY (student_id) REFERENCES student(id)
-        )",
-        "CREATE TABLE IF NOT EXISTS operation_log (
-            id           INTEGER PRIMARY KEY AUTOINCREMENT,
-            admin_id     INTEGER,
-            operate_type TEXT    NOT NULL,
-            content      TEXT    NOT NULL,
-            created_at   TEXT    NOT NULL,
-            FOREIGN KEY (admin_id) REFERENCES users(id)
-        )",
-        "CREATE TABLE IF NOT EXISTS web_content (
-            id         INTEGER PRIMARY KEY AUTOINCREMENT,
-            type       TEXT    NOT NULL,
-            title      TEXT    NOT NULL DEFAULT '',
-            content    TEXT    NOT NULL DEFAULT '',
-            image      TEXT    NOT NULL DEFAULT '',   -- banner 主图（upload/xxx.jpg）；点击轮播弹窗展示
-            link_url   TEXT    NOT NULL DEFAULT '',   -- banner 附属链接（弹窗内「查看详情」用；点击轮播本身只弹窗不跳转）
-            sort       INTEGER NOT NULL DEFAULT 0,
-            is_top     INTEGER NOT NULL DEFAULT 0,
-            visible    TEXT    NOT NULL DEFAULT 'all',
-            expire_at  TEXT    NOT NULL DEFAULT '',
-            status     INTEGER NOT NULL DEFAULT 1,
-            created_at TEXT    NOT NULL
-        )",
-        "CREATE TABLE IF NOT EXISTS web_file (
-            id         INTEGER PRIMARY KEY AUTOINCREMENT,
-            content_id INTEGER NOT NULL,               -- 所属 web_content.id（删除内容时一并清理）
-            name       TEXT    NOT NULL DEFAULT '',    -- 原始文件名（下载时还原）
-            path       TEXT    NOT NULL DEFAULT '',    -- 存储相对路径 upload/files/xxx.ext（直链被 upload/.htaccess 拒绝，只走 web_file.php）
-            size       INTEGER NOT NULL DEFAULT 0,     -- 字节数
-            sort       INTEGER NOT NULL DEFAULT 0,     -- 展示排序（越小越靠前；相同时按 id）
-            created_at TEXT    NOT NULL
-        )",
-        "CREATE TABLE IF NOT EXISTS message (
-            id         INTEGER PRIMARY KEY AUTOINCREMENT,
-            name       TEXT    NOT NULL,
-            phone      TEXT    NOT NULL,
-            content    TEXT    NOT NULL,
-            reply      TEXT    NOT NULL DEFAULT '',
-            is_read    INTEGER NOT NULL DEFAULT 0,
-            created_at TEXT    NOT NULL
-        )",
-        "CREATE TABLE IF NOT EXISTS trial_book (
-            id         INTEGER PRIMARY KEY AUTOINCREMENT,
-            name       TEXT    NOT NULL,
-            phone      TEXT    NOT NULL,
-            course_id  INTEGER,
-            book_time  TEXT    NOT NULL,
-            remark     TEXT    NOT NULL DEFAULT '',
-            status     INTEGER NOT NULL DEFAULT 0,
-            created_at TEXT    NOT NULL,
-            FOREIGN KEY (course_id) REFERENCES course(id)
-        )",
-        "CREATE TABLE IF NOT EXISTS web_setting (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            skey        TEXT    NOT NULL UNIQUE,
-            sval        TEXT    NOT NULL DEFAULT '',
-            remark      TEXT    NOT NULL DEFAULT '',
-            updated_at  TEXT    NOT NULL
-        )",
-        "CREATE TABLE IF NOT EXISTS coach_settle (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            coach_id    INTEGER NOT NULL,
-            month       TEXT    NOT NULL,
-            lesson_cnt  INTEGER NOT NULL DEFAULT 0,
-            hour_rate   REAL    NOT NULL DEFAULT 0,
-            amount      REAL    NOT NULL DEFAULT 0,
-            status      INTEGER NOT NULL DEFAULT 0,
-            pay_note    TEXT    NOT NULL DEFAULT '',
-            settle_by   TEXT    NOT NULL DEFAULT '',
-            created_at  TEXT    NOT NULL,
-            updated_at  TEXT    NOT NULL,
-            FOREIGN KEY (coach_id) REFERENCES coach(id)
-        )",
-        "CREATE TABLE IF NOT EXISTS schedule_template (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            name        TEXT    NOT NULL,
-            weekdays    TEXT    NOT NULL DEFAULT '',
-            start_hm    TEXT    NOT NULL,
-            end_hm      TEXT    NOT NULL,
-            coach_id    INTEGER NOT NULL,
-            coach_ids   TEXT    NOT NULL DEFAULT '',
-            student_id  INTEGER NOT NULL,
-            student_ids TEXT    NOT NULL DEFAULT '',
-            court_id    INTEGER NOT NULL,
-            course_id   INTEGER NOT NULL,
-            remark      TEXT    NOT NULL DEFAULT '',
-            status      INTEGER NOT NULL DEFAULT 1,
-            created_at  TEXT    NOT NULL,
-            FOREIGN KEY (coach_id)   REFERENCES coach(id),
-            FOREIGN KEY (student_id) REFERENCES student(id),
-            FOREIGN KEY (court_id)   REFERENCES court(id),
-            FOREIGN KEY (course_id)  REFERENCES course(id)
-        )",
-        "CREATE TABLE IF NOT EXISTS attendance (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            schedule_id INTEGER NOT NULL,
-            student_id  INTEGER NOT NULL,
-            status      INTEGER NOT NULL DEFAULT 1,
-            sign_at     TEXT    NOT NULL DEFAULT '',
-            sign_by     TEXT    NOT NULL DEFAULT '',
-            remark      TEXT    NOT NULL DEFAULT '',
-            created_at  TEXT    NOT NULL,
-            FOREIGN KEY (schedule_id) REFERENCES schedule(id),
-            FOREIGN KEY (student_id)  REFERENCES student(id)
-        )",
-        "CREATE TABLE IF NOT EXISTS att_code_try (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            schedule_id INTEGER NOT NULL,
-            student_id  INTEGER NOT NULL,
-            fail_count  INTEGER NOT NULL DEFAULT 0,
-            first_at    TEXT    NOT NULL,
-            last_at     TEXT    NOT NULL,
-            UNIQUE (schedule_id, student_id)
-        )",
-        // ====================================================================
-        // Supabase 远程同步（lib/sync.php）用的 3 张辅助表。
-        //
-        // ⚠️ 这三张表是「同步状态」而不是业务数据，所以刻意保持独立：
-        //    现有 20 张业务表一列都不加，双向同步靠「行哈希 + 集合差」实现，
-        //    这样线上库升级时零风险（不改既有表结构，就不存在迁移失败）。
-        //    对应云端结构见 db/supabase_schema.sql。
-        // ====================================================================
-        "CREATE TABLE IF NOT EXISTS sync_meta (
-            tbl          TEXT PRIMARY KEY,
-            sync_mode    TEXT    NOT NULL DEFAULT 'row',
-            last_push_at TEXT    NOT NULL DEFAULT '',
-            last_pull_at TEXT    NOT NULL DEFAULT '',
-            pushed_rows  INTEGER NOT NULL DEFAULT 0,
-            pulled_rows  INTEGER NOT NULL DEFAULT 0,
-            cloud_cnt    INTEGER NOT NULL DEFAULT 0,
-            local_cnt    INTEGER NOT NULL DEFAULT 0,
-            checksum     TEXT    NOT NULL DEFAULT '',
-            updated_at   TEXT    NOT NULL DEFAULT ''
-        )",
-        "CREATE TABLE IF NOT EXISTS sync_log (
-            id         INTEGER PRIMARY KEY AUTOINCREMENT,
-            direction  TEXT    NOT NULL,
-            started_at TEXT    NOT NULL,
-            ended_at   TEXT    NOT NULL DEFAULT '',
-            ok         INTEGER NOT NULL DEFAULT 0,
-            pushed     INTEGER NOT NULL DEFAULT 0,
-            pulled     INTEGER NOT NULL DEFAULT 0,
-            conflicts  INTEGER NOT NULL DEFAULT 0,
-            detail     TEXT    NOT NULL DEFAULT ''
-        )",
-        "CREATE TABLE IF NOT EXISTS sync_conflict (
-            id         INTEGER PRIMARY KEY AUTOINCREMENT,
-            tbl        TEXT    NOT NULL,
-            rid        INTEGER NOT NULL,
-            uid        TEXT    NOT NULL DEFAULT '',
-            local_json TEXT    NOT NULL DEFAULT '',
-            cloud_json TEXT    NOT NULL DEFAULT '',
-            local_time TEXT    NOT NULL DEFAULT '',
-            cloud_time TEXT    NOT NULL DEFAULT '',
-            resolution TEXT    NOT NULL DEFAULT 'pending',
-            created_at TEXT    NOT NULL,
-            UNIQUE (tbl, rid)
-        )",
-        "CREATE INDEX IF NOT EXISTS idx_sync_log_time ON sync_log(started_at)",
-        "CREATE INDEX IF NOT EXISTS idx_schedule_student ON schedule(student_id)",
-        "CREATE INDEX IF NOT EXISTS idx_schedule_coach ON schedule(coach_id)",
-        "CREATE INDEX IF NOT EXISTS idx_schedule_court ON schedule(court_id)",
-        "CREATE INDEX IF NOT EXISTS idx_schedule_course ON schedule(course_id)",
-        "CREATE INDEX IF NOT EXISTS idx_schedule_start ON schedule(start_time)",
-        "CREATE INDEX IF NOT EXISTS idx_schedule_status ON schedule(status)",
-        "CREATE INDEX IF NOT EXISTS idx_log_student ON lesson_log(student_id)",
-        "CREATE INDEX IF NOT EXISTS idx_log_schedule ON lesson_log(schedule_id)",
-        "CREATE INDEX IF NOT EXISTS idx_finance_student ON finance(student_id)",
-        "CREATE INDEX IF NOT EXISTS idx_finance_type ON finance(type)",
-        "CREATE INDEX IF NOT EXISTS idx_leave_schedule ON leave_apply(schedule_id)",
-        "CREATE INDEX IF NOT EXISTS idx_leave_student ON leave_apply(student_id)",
-        "CREATE INDEX IF NOT EXISTS idx_leave_audit ON leave_apply(audit_status)",
-        "CREATE INDEX IF NOT EXISTS idx_notice_student ON notice_user(student_id)",
-        "CREATE INDEX IF NOT EXISTS idx_notice_read ON notice_user(is_read)",
-        "CREATE INDEX IF NOT EXISTS idx_oplog_admin ON operation_log(admin_id)",
-        "CREATE INDEX IF NOT EXISTS idx_oplog_type ON operation_log(operate_type)",
-        "CREATE INDEX IF NOT EXISTS idx_web_type ON web_content(type)",
-        "CREATE INDEX IF NOT EXISTS idx_web_status ON web_content(status)",
-        "CREATE INDEX IF NOT EXISTS idx_msg_read ON message(is_read)",
-        "CREATE INDEX IF NOT EXISTS idx_trial_status ON trial_book(status)",
-        "CREATE INDEX IF NOT EXISTS idx_settle_coach ON coach_settle(coach_id)",
-        "CREATE INDEX IF NOT EXISTS idx_settle_month ON coach_settle(month)",
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_settle_uniq ON coach_settle(coach_id, month)",
-        "CREATE INDEX IF NOT EXISTS idx_tpl_status ON schedule_template(status)",
-        "CREATE INDEX IF NOT EXISTS idx_att_schedule ON attendance(schedule_id)",
-        "CREATE INDEX IF NOT EXISTS idx_att_student ON attendance(student_id)",
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_att_uniq ON attendance(schedule_id, student_id)",
-        "CREATE INDEX IF NOT EXISTS idx_schedule_tpl ON schedule(template_id)",
-        "CREATE TRIGGER IF NOT EXISTS tr_lesson_log_insert
-AFTER INSERT ON lesson_log
-BEGIN
-    UPDATE student
-       SET remain_lesson = (SELECT COALESCE(SUM(change_num),0) FROM lesson_log WHERE student_id = NEW.student_id),
-           updated_at    = datetime('now', '+8 hours')
-     WHERE id = NEW.student_id;
-END;",
-        "CREATE TRIGGER IF NOT EXISTS tr_lesson_log_delete
-AFTER DELETE ON lesson_log
-BEGIN
-    UPDATE student
-       SET remain_lesson = (SELECT COALESCE(SUM(change_num),0) FROM lesson_log WHERE student_id = OLD.student_id),
-           updated_at    = datetime('now', '+8 hours')
-     WHERE id = OLD.student_id;
-END;",
-        "CREATE TRIGGER IF NOT EXISTS tr_lesson_log_update
-AFTER UPDATE OF change_num, student_id ON lesson_log
-BEGIN
-    -- 处理原学员（变更学员ID时回算原学员余额）
-    UPDATE student
-       SET remain_lesson = (SELECT COALESCE(SUM(change_num),0) FROM lesson_log WHERE student_id = OLD.student_id),
-           updated_at    = datetime('now', '+8 hours')
-     WHERE id = OLD.student_id;
-    -- 处理新学员
-    UPDATE student
-       SET remain_lesson = (SELECT COALESCE(SUM(change_num),0) FROM lesson_log WHERE student_id = NEW.student_id),
-           updated_at    = datetime('now', '+8 hours')
-     WHERE id = NEW.student_id;
-END;",
-        "CREATE TRIGGER IF NOT EXISTS tr_student_update
-AFTER UPDATE OF name, phone, password, status ON student
-BEGIN
-    UPDATE student SET updated_at = datetime('now', '+8 hours') WHERE id = OLD.id;
-END;",
-        // ---- 合同签约（2026-12-10 新增）----
-        // 与 db/init.sql 第 21、22 节严格一一对应：漏一句就会让新部署的库缺表/缺索引。
-        "CREATE TABLE IF NOT EXISTS contract_template (
-            id         INTEGER PRIMARY KEY AUTOINCREMENT,
-            name       TEXT    NOT NULL,
-            version    TEXT    NOT NULL DEFAULT 'v1',
-            content    TEXT    NOT NULL,
-            status     INTEGER NOT NULL DEFAULT 1,
-            created_at TEXT    NOT NULL,
-            updated_at TEXT    NOT NULL DEFAULT ''
-        )",
-        "CREATE TABLE IF NOT EXISTS contract (
-            id            INTEGER PRIMARY KEY AUTOINCREMENT,
-            no            TEXT    NOT NULL UNIQUE,
-            student_id    INTEGER NOT NULL,
-            template_id   INTEGER NOT NULL DEFAULT 0,
-            title         TEXT    NOT NULL,
-            content       TEXT    NOT NULL,
-            amount        REAL    NOT NULL DEFAULT 0,
-            total_lesson  INTEGER NOT NULL DEFAULT 0,
-            unit_price    REAL    NOT NULL DEFAULT 0,
-            status        INTEGER NOT NULL DEFAULT 0,
-            is_minor      INTEGER NOT NULL DEFAULT 0,
-            guardian_name     TEXT NOT NULL DEFAULT '',
-            guardian_relation TEXT NOT NULL DEFAULT '',
-            guardian_phone    TEXT NOT NULL DEFAULT '',
-            token         TEXT    NOT NULL UNIQUE,
-            expire_at     TEXT    NOT NULL DEFAULT '',
-            sign_name     TEXT    NOT NULL DEFAULT '',
-            sign_image    TEXT    NOT NULL DEFAULT '',
-            sign_ip       TEXT    NOT NULL DEFAULT '',
-            sign_time     TEXT    NOT NULL DEFAULT '',
-            -- 签署存证加强：正文冻结哈希（sha256）、签署设备 UA、签署后生成的快照文件
-            content_hash  TEXT    NOT NULL DEFAULT '',
-            sign_ua       TEXT    NOT NULL DEFAULT '',
-            sign_snapshot TEXT    NOT NULL DEFAULT '',
-            confirm_by    TEXT    NOT NULL DEFAULT '',
-            confirm_time  TEXT    NOT NULL DEFAULT '',
-            void_reason   TEXT    NOT NULL DEFAULT '',
-            remark        TEXT    NOT NULL DEFAULT '',
-            created_by    TEXT    NOT NULL DEFAULT '',
-            created_at    TEXT    NOT NULL,
-            updated_at    TEXT    NOT NULL,
-            FOREIGN KEY (student_id) REFERENCES student(id)
-        )",
-        "CREATE INDEX IF NOT EXISTS idx_contract_student ON contract(student_id)",
-        "CREATE INDEX IF NOT EXISTS idx_contract_status  ON contract(status)",
-        // 合同 ↔ 缴费：finance.contract_id 让合同能算出「已收 / 待收」，退费也挂在原合同上
-        "CREATE INDEX IF NOT EXISTS idx_contract_stu_status ON contract(student_id, status)",
-        "CREATE INDEX IF NOT EXISTS idx_finance_contract ON finance(contract_id)",
-        "CREATE INDEX IF NOT EXISTS idx_notice_stu_read ON notice_user(student_id, is_read)",
-        "CREATE INDEX IF NOT EXISTS idx_log_created ON lesson_log(created_at)",
-        "CREATE INDEX IF NOT EXISTS idx_finance_created ON finance(created_at)",
-        "CREATE TABLE IF NOT EXISTS login_guard (
-            scope      TEXT    NOT NULL,
-            account    TEXT    NOT NULL,
-            fail_count INTEGER NOT NULL DEFAULT 0,
-            first_at   INTEGER NOT NULL DEFAULT 0,
-            lock_until INTEGER NOT NULL DEFAULT 0,
-            PRIMARY KEY (scope, account)
-        )",
-    ], sync_queue_ddl());
-}
-
-// 数据库自修复函数：建表 + 补列 + 补索引 + 补触发器，并插入默认管理员与配置
-// 幂等设计，重复执行不会重复插入；不能调用 db()，避免循环依赖
-function ensure_schema(PDO $pdo): void {
-    // ---------- 1) 执行 db/init.sql：逐条执行，单条失败不影响后续 ----------
-    // （原因见 schema_split_sql() 的注释：多语句 exec 一条报错就静默中断后面的全部语句）
-    $sqlFile = __DIR__ . '/db/init.sql';
-    $raw = is_file($sqlFile) ? (string)file_get_contents($sqlFile) : '';
-    foreach (schema_split_sql($raw) as $stmt) {
-        try { $pdo->exec($stmt); } catch (PDOException $e) { /* 已存在 / 依赖未就绪，忽略 */ }
-    }
-
-    // ---------- 2) 增量迁移：老库补齐后来新增的列 ----------
-    // 每列单独 try：某一列补不上（例如表根本不存在）不能连累其它列。
-    $addCol = function (string $table, array $want) use ($pdo) {
-        try { $have = array_column($pdo->query("PRAGMA table_info(\"{$table}\")")->fetchAll(), 'name'); }
-        catch (PDOException $e) { return; }
-        if (!$have) return;                       // 表还不存在，交给第 3 步的建表语句
-        foreach ($want as $col => $ddl) {
-            if (!in_array($col, $have, true)) {
-                try { $pdo->exec("ALTER TABLE {$table} ADD COLUMN {$col} {$ddl}"); } catch (PDOException $e) { }
-            }
-        }
-    };
-    $addCol('schedule', [
-        'coach_ids'   => "TEXT NOT NULL DEFAULT ''",
-        'student_ids' => "TEXT NOT NULL DEFAULT ''",
-        // 来源模板ID：批量排课模板生成的行记下模板ID，用于「模板+日期」幂等跳过
-        'template_id' => "INTEGER NOT NULL DEFAULT 0",
-        // 签到方式：0二维码 1签到码 2两者均可（教练在点名台设定；老库默认二维码＝原行为）
-        'sign_mode'   => "INTEGER NOT NULL DEFAULT 0",
-        // 允许学员「一键签到」：0不允许 1允许（教练在点名台按每节课设定）
-        // ⚠️ 默认必须是 0：这个开关一旦默认开着，学员在学员端点一下就签到，
-        //    教练出示的二维码与签到码就完全失去意义（教练也就无从确认学员是否到场）。
-        'direct_sign' => "INTEGER NOT NULL DEFAULT 0",
-    ]);
-    // 教练表：password/updated_at 是「教练可登录」时新增的（老库完全没有这两列），
-    // hour_rate 是课酬结算用的课时费单价快照来源。
-    // ⚠️ 原先这两列只在 db/init.php 里各自 ALTER 一次 —— 那就是「改库要改两个地方」的典型，
-    //    现统一收敛到本函数，init.php 不再重复迁移。
-    $addCol('coach', [
-        'password'   => "TEXT NOT NULL DEFAULT ''",
-        'updated_at' => "TEXT NOT NULL DEFAULT ''",
-        'hour_rate'  => "REAL NOT NULL DEFAULT 0",
-    ]);
-    // 人员档案字段（学员 / 教练通用）：性别、出生日期、级别。
-    // ⚠️ birthday 只存「出生日期」，**不存年龄**：年龄按当前日期现算（lib/profile.php）。
-    //    存年龄必然过期，而且到点还得写个定时任务去修正，不如不存。
-    $addCol('student', [
-        'gender'   => "INTEGER NOT NULL DEFAULT 0",   // 0未设置 1男 2女
-        'birthday' => "TEXT NOT NULL DEFAULT ''",     // 出生日期 YYYY-MM-DD
-        'level'    => "TEXT NOT NULL DEFAULT ''",     // 级别（自由文本）
-        // 监护人（法定代理人）：只给未成年学员存，成年学员一律留空。
-        // 合同发起时若未单独填写，会自动从这里带出（见 admin/contract_edit.php）。
-        'guardian_name'     => "TEXT NOT NULL DEFAULT ''",
-        'guardian_relation' => "TEXT NOT NULL DEFAULT ''",
-        'guardian_phone'    => "TEXT NOT NULL DEFAULT ''",
-        // 电子邮箱：只用于系统通知（合同/课时/排课等），可留空表示不接收邮件。
-        // 不做唯一约束——一家人共用邮箱是常态，强制唯一反而让人填不进去。
-        'email'             => "TEXT NOT NULL DEFAULT ''",
-    ]);
-    $addCol('coach', [
-        'gender'   => "INTEGER NOT NULL DEFAULT 0",   // 0未设置 1男 2女
-        'birthday' => "TEXT NOT NULL DEFAULT ''",     // 出生日期 YYYY-MM-DD
-        'level'    => "TEXT NOT NULL DEFAULT ''",     // 级别（自由文本）
-        // 任职类型：0未设置 1专职 2兼职。⚠️ 老教练一律落「未设置」而不是「专职」——
-        // 默认成专职等于替用户瞎填了一个他不一定是的事实，列表上还看不出是"默认值"。
-        'job_type' => "INTEGER NOT NULL DEFAULT 0",
-        // 电子邮箱：排课变更 / 月度结算等通知用，可留空
-        'email'    => "TEXT NOT NULL DEFAULT ''",
-    ]);
-    // 请假审核三项（老库的 leave_apply 只有申请信息，没有审核结果字段）
-    $addCol('leave_apply', [
-        'audit_status' => "INTEGER NOT NULL DEFAULT 0",
-        'audit_by'     => "TEXT NOT NULL DEFAULT ''",
-        'audit_time'   => "TEXT NOT NULL DEFAULT ''",
-    ]);
-    // 官网内容表：banner 主图与弹窗内「查看详情」链接。
-    // ⚠️ 点击轮播本身**只弹窗不跳转**（用户明确要求），link_url 只作为弹窗内的详情入口。
-    $addCol('web_content', [
-        'image'    => "TEXT NOT NULL DEFAULT ''",
-        'link_url' => "TEXT NOT NULL DEFAULT ''",
-    ]);
-
-    // 官网内容附件：展示排序（越小越靠前）。老库 web_file 只能按 id 排，补一列以便后台手工调整顺序。
-    $addCol('web_file', [
-        'sort' => "INTEGER NOT NULL DEFAULT 0",
-    ]);
-
-    // 合同表：未成年人签约需监护人（法定代理人）信息。
-    // is_minor=1 时签署页要求填写监护人姓名/关系/电话，正文里也会多出一条「未成年人特别约定」。
-    $addCol('contract', [
-        'is_minor'          => "INTEGER NOT NULL DEFAULT 0",
-        'guardian_name'     => "TEXT NOT NULL DEFAULT ''",
-        'guardian_relation' => "TEXT NOT NULL DEFAULT ''",
-        'guardian_phone'    => "TEXT NOT NULL DEFAULT ''",
-        // 签署存证三件套：发起/签署时正文的 sha256、签署设备 UA、签署后 HTML 快照文件名
-        'content_hash'      => "TEXT NOT NULL DEFAULT ''",
-        'sign_ua'           => "TEXT NOT NULL DEFAULT ''",
-        'sign_snapshot'     => "TEXT NOT NULL DEFAULT ''",
-    ]);
-
-    // 缴费表：与合同挂钩（contract_id=0 表示散单缴费，不归属任何合同）。
-    // lessons 存本次购买/退还的课时数，合同页据此算「已缴课时 vs 合同课时」，
-    // 不用再去 lesson_log 的备注文本里猜数字。
-    $addCol('finance', [
-        'contract_id' => "INTEGER NOT NULL DEFAULT 0",
-        'lessons'     => "INTEGER NOT NULL DEFAULT 0",
-    ]);
-
-    // ---------- 3) 完整 DDL 自愈（不依赖 db/init.sql 是否为最新版本） ----------
-    // schema_core_ddl() 是 schema 的 PHP 版真源：表 + 索引 + 触发器一次补齐。
-    foreach (schema_core_ddl() as $stmt) {
-        try { $pdo->exec($stmt); } catch (PDOException $e) { }
-    }
-
-    // ---------- 4) 自愈后仍然缺关键表时，写一条明确日志（避免再次变成"页面莫名白屏"） ----------
-    try {
-        $must = ['coach_settle' => '课酬结算页', 'schedule_template' => '排课模板页', 'attendance' => '扫码/点名考勤', 'contract' => '合同签约页'];
-        $have = $pdo->query("SELECT name FROM sqlite_master WHERE type='table'")->fetchAll(PDO::FETCH_COLUMN);
-        $miss = [];
-        foreach ($must as $t => $where) { if (!in_array($t, $have, true)) $miss[] = "{$t}（{$where}）"; }
-        if ($miss) {
-            error_log('[ensure_schema] 关键数据表仍缺失：' . implode('、', $miss)
-                . '。请确认 db/ 目录可写、且 db/init.sql 已上传为最新版本。');
-        }
-    } catch (PDOException $e) { /* 自检失败不影响主流程 */ }
-
-
-    // 默认管理员账号（仅当 users 表无记录时）
-    $cnt = (int)$pdo->query("SELECT COUNT(*) FROM users")->fetchColumn();
-    if ($cnt === 0) {
-        $hash = password_hash('admin123', PASSWORD_DEFAULT);
-        $now = date('Y-m-d H:i:s');
-        $pdo->prepare("INSERT INTO users(username,password,realname,status,created_at) VALUES(?,?,?,1,?)")
-            ->execute(['admin', $hash, '系统管理员', $now]);
-    }
-
-    // 默认网站配置（仅当 web_setting 表无记录时）
-    $cnt = (int)$pdo->query("SELECT COUNT(*) FROM web_setting")->fetchColumn();
-    if ($cnt === 0) {
-        $defaults = [
-            'site_name'        => '阳光羽毛球培训中心',
-            'site_slogan'      => '专业羽毛球教学 · 让运动更精彩',
-            'site_keywords'    => '羽毛球培训,羽毛球教练,少儿羽毛球',
-            'site_description' => '十年专业羽毛球教学，国家级教练执教。',
-            'contact_phone'    => '021-XXXX-XXXX',
-            'contact_email'    => 'service@example.com',
-            'contact_qq'       => '',
-            'contact_wechat'   => '',
-            'contact_address'  => '上海市XX区XX路XX号 阳光羽毛球馆',
-            'business_hours'   => '每日 09:00 - 22:00',
-            'icp'              => '',
-            'copyright'        => '阳光羽毛球培训中心 · 上海 · 专业羽毛球教学十年',
-            'logo_url'         => '',
-        ];
-        $now = date('Y-m-d H:i:s');
-        $stmt = $pdo->prepare("INSERT INTO web_setting(skey,sval,remark,updated_at) VALUES(?,?,?,?)");
-        foreach ($defaults as $k => $v) {
-            $stmt->execute([$k, $v, '', $now]);
-        }
-    }
-}
+// 【已移出】schema_split_sql / sync_queue_* / schema_core_ddl / ensure_schema
+// 全部搬到 lib/schema.php，请求路径不再加载；db() 只在版本落后时按需 require 一次。
 
 // 生成CSRF token并存入session，返回token
+// ⚠️ 不再直接 session_start()：统一走 session_boot()，避免与 httponly/samesite 设置抢跑。
+//    token 在会话打开时就已生成并缓存在 $GLOBALS['__csrf_token']，
+//    所以页面渲染阶段（会话锁已释放）取 token 也不会重新打开会话。
 function csrf_token() {
-    if (session_status() === PHP_SESSION_NONE) session_start();
-    if (empty($_SESSION['csrf_token'])) {
-        $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
-    }
-    return $_SESSION['csrf_token'];
+    if (!empty($GLOBALS['__csrf_token'])) return (string)$GLOBALS['__csrf_token'];
+    if (session_status() !== PHP_SESSION_ACTIVE) session_boot();
+    if (empty($_SESSION['csrf_token'])) $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+    $GLOBALS['__csrf_token'] = (string)$_SESSION['csrf_token'];
+    return $GLOBALS['__csrf_token'];
 }
 
 // 输出隐藏的CSRF input字段
@@ -944,14 +279,23 @@ function csrf_field() {
 }
 
 // 校验POST请求中的CSRF token
+// ⚠️ 2026-12-13：此前这里是「空实现直接放行」（历史遗留），等于全站写操作没有 CSRF 防护，
+//    任何第三方页面都能替已登录管理员提交表单（增删学员、改合同、改配置）。
+//    现恢复真实校验：token 从 POST 字段或 X-CSRF-Token 头取，用 hash_equals 防时序侧信道。
+//    校验失败统一 403 + 提示页，不回显任何内部信息。
 function csrf_check() {
-    if (session_status() === PHP_SESSION_NONE) session_start();
-    $token = $_POST['csrf_token'] ?? '';
-    if (!hash_equals($_SESSION['csrf_token'] ?? '', $token)) {
-        // ⚠️ 必须保留 403：对外是一个「拒绝」而不是「页面出错」，
-        //    测试与调用方都在按状态码判断（见 lib/error.php:err_page）
-        err_page(403, 'CSRF校验失败', '页面停留时间过久或请求来源不合法，请返回上一页刷新后重试。');
-    }
+    $expect = (string)csrf_token();
+    $got    = (string)($_POST['csrf_token'] ?? ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? ''));
+    if ($expect !== '' && $got !== '' && hash_equals($expect, $got)) return;
+    http_response_code(403);
+    header('Content-Type: text/html; charset=utf-8');
+    echo '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>请求已过期</title></head>'
+       . '<body style="font:14px/1.8 system-ui;padding:40px;color:#333">'
+       . '<h3 style="color:#c00">请求已过期或来源不可信</h3>'
+       . '<p>页面停留时间过长（超过 4 小时）或从其他站点提交都会出现这个提示。</p>'
+       . '<p>请返回上一页刷新后重新提交；若反复出现，请退出重新登录。</p>'
+       . '</body></html>';
+    exit;
 }
 
 // 安全过滤输入：去除前后空格与控制字符，转义HTML
@@ -1417,17 +761,22 @@ function contact_link(string $phone): string {
 // ---------------------------------------------------------------------------
 // 差异实时推送：请求收尾时，把本次产生的数据变更自动推送到 Supabase。
 //
-// 为什么挂在这里，而不是每个业务文件里各写一遍：
-//   · 变更由 SQLite 触发器捕获进 sync_queue（见 sync_queue_ddl()），任何写入路径都覆盖得到，
-//     业务代码一行都不用改；
-//   · 绝大多数请求没有任何数据变更，此时连 lib/sync.php 都不会被加载 —— 开销接近于零；
-//   · 真有变更时，先在 PHP-FPM 下把响应发给浏览器再慢慢推，用户感觉不到等待。
+// 2026-12-15 起**默认关闭**（SYNC_AUTOPUSH_REQ = false）：
+//   本项目云端通道长期不可用（apis.gt.tc 前置 WAF 拦截、宿主缺 CA 根证书），
+//   每次收尾都要白等一次网络超时，还不断往 sync_queue 里堆「注定失败」的项。
+//   关掉后每个请求少一次外呼判断，页面更快；同步仍可由后台手动触发或 cron.php?job=sync 执行。
 //
-// 需要临时关掉（比如批量导入时不想每插一条就推一次）：
-//   在入口处先 define('SYNC_AUTOPUSH_OFF', 1) 即可。
-if (!defined('SYNC_AUTOPUSH_OFF')) {
+// 以后云端可用、想恢复「改完即同步」时，只需把下面这一行改成 true（或入口先 define）。
+if (!defined('SYNC_AUTOPUSH_REQ')) define('SYNC_AUTOPUSH_REQ', false);
+if (!defined('SYNC_AUTOPUSH_OFF') && SYNC_AUTOPUSH_REQ) {
     register_shutdown_function('sync_shutdown_hook');
 }
+
+// 连续失败超过这个次数的队列项，不再参与「请求收尾自动推送」。
+// 原因：推送失败（如证书校验不过、云端不可达）时，重试毫无意义，
+// 反而让每个页面请求都白等一次网络超时（实测 2~5 秒）；这些项留给
+// 后台手动推送或 cron/sync_flush.php 处理。
+const SYNC_AUTO_MAX_TRIES = 5;
 
 function sync_shutdown_hook(): void {
     try {
@@ -1435,7 +784,8 @@ function sync_shutdown_hook(): void {
         if (defined('SYNC_IN_PROGRESS')) return;
         $pdo = $GLOBALS['__pdo'] ?? null;
         if (!$pdo instanceof PDO) return;                       // 本次请求压根没碰数据库
-        $n = (int)$pdo->query("SELECT COUNT(*) FROM sync_queue")->fetchColumn();
+        // 只统计「还值得重试」的项：失败过多次的（多半是云端不可达/证书错）不再拖慢页面
+        $n = (int)$pdo->query("SELECT COUNT(*) FROM sync_queue WHERE tries < " . (int)SYNC_AUTO_MAX_TRIES)->fetchColumn();
         if ($n <= 0) return;                                    // 无待推送项 —— 最常见的路径
 
         // 会话数据已写完就赶紧放开锁，否则同一用户的后续请求会被这轮推送堵住
@@ -1450,4 +800,13 @@ function sync_shutdown_hook(): void {
     } catch (Throwable $e) {
         // 老库尚未自愈出 sync_queue 表等情况一律静默：收尾逻辑绝不能影响业务响应
     }
+}
+
+// ============ 维护模式全局守卫（必须放在文件末尾，所有入口都会经过）============
+// CLI 脚本（cron / 命令行）不受维护模式影响，保证定时任务照常运行
+if (PHP_SAPI !== 'cli') {
+    require_once __DIR__ . '/lib/maintenance.php';
+    maintenance_guard();
+    // 全站顶部维护倒计时横幅（仅定时计划启用时注入，HTML 响应才输出）
+    maintenance_banner_register();
 }

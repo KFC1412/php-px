@@ -11,6 +11,7 @@ $nav = [
     'attendance.php'  => '签到点名',
     'my_students.php' => '我的学员',
     'leave.php'       => '学员请假',
+    'agreement.php'   => '合作协议',
     'profile.php'     => '个人资料',
 ];
 ?>

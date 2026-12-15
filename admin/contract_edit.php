@@ -370,7 +370,7 @@ function currentVars() {
     var gClause = '';
     if (minor) {
         gBlock = '\n法定代理人（监护人）：' + gDesc + '\n监护人联系电话：' + (gTel !== '' ? gTel : '＿＿＿＿＿＿＿＿＿＿＿');
-        gClause = '第十一条　未成年人特别约定\n'
+        gClause = '第十二条　未成年人特别约定\n'
             + '（一）乙方学员签署本合同时未满十八周岁，本合同由监护人' + gDesc + '作为法定代理人代为阅读、理解并签署，签署行为视为学员与其法定代理人的共同意思表示。\n'
             + '（二）监护人确认已充分了解培训内容、收费标准、退费规则及羽毛球运动风险，并已如实告知学员健康状况与既往病史。\n'
             + '（三）学员在培训期间发生身体不适或者意外伤害的，甲方应当按本合同第七条立即处置并第一时间通知监护人（' + gTel + '）。\n'
@@ -381,6 +381,14 @@ function currentVars() {
         party_a: <?= json_encode(site_config('site_name') ?: '羽毛球培训中心', JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>,
         party_a_addr: <?= json_encode(site_config('contact_address') ?: '', JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>,
         party_a_phone: <?= json_encode(site_config('contact_phone') ?: '', JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>,
+        // 资质与监管账户：预览也要跟服务端同源，否则预览里全是「未公示」
+        party_a_license: <?= json_encode(legal_val('license'), JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>,
+        party_a_credit: <?= json_encode(legal_val('credit_code'), JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>,
+        party_a_rep: <?= json_encode(legal_val('rep'), JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>,
+        party_a_account: <?= json_encode(legal_val('account'), JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>,
+        party_a_bank: <?= json_encode(legal_val('bank'), JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>,
+        party_a_insurance: <?= json_encode(legal_val('insurance', '未投保'), JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>,
+        party_a_supervisor: <?= json_encode(legal_val('supervisor', '属地体育行政部门'), JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>,
         student_name: stuName,
         student_phone: stuPhone,
         guardian_name: gName,

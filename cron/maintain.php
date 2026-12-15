@@ -19,14 +19,18 @@
  *  退出码：0=成功 1=有失败项
  */
 
-define('SYNC_AUTOPUSH_OFF', 1);
+// 根 cron.php 已定义过则跳过，避免「Constant already defined」警告/输出污染
+if (!defined('SYNC_AUTOPUSH_OFF')) define('SYNC_AUTOPUSH_OFF', 1);
 
-if (PHP_SAPI !== 'cli') {
+// 仅限 CLI；根目录 cron.php（外部定时任务触发器，带密钥校验）可携带 CRON_HTTP_TRIGGERED 豁免
+if (PHP_SAPI !== 'cli' && !defined('CRON_HTTP_TRIGGERED')) {
     http_response_code(403);
     exit("本脚本仅限命令行执行\n");
 }
 
-require __DIR__ . '/../config.php';
+// require_once：本脚本也可能被根目录 cron.php（HTTP 触发器）include，
+// 那时 config.php 已加载过，裸 require 会二次执行导致函数重复声明（500）
+require_once __DIR__ . '/../config.php';
 
 $pdo = db();
 $vacuum = in_array('--vacuum', $argv ?? [], true);

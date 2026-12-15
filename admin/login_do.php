@@ -37,7 +37,7 @@ if (!v_all([v_blen($username, 3, 0), v_blen($password, 6, 0)])) {
 
 // 查询管理员账号
 $pdo = db();
-$stmt = $pdo->prepare("SELECT id, username, password, realname, status FROM users WHERE username = ? LIMIT 1");
+$stmt = $pdo->prepare("SELECT id, username, password, realname, status, role, perms FROM users WHERE username = ? LIMIT 1");
 $stmt->execute([$username]);
 $user = $stmt->fetch();
 
@@ -61,6 +61,8 @@ admin_login_ok([
     'id'       => $user['id'],
     'username' => $user['username'],
     'realname' => $user['realname'],
+    'role'     => $user['role'] ?? 'super',
+    'perms'    => $user['perms'] ?? '',
 ]);
 
 // 写入操作日志

@@ -64,9 +64,27 @@ function att_secret(): string {
     return (string)$st->fetchColumn();
 }
 
-/** 某次排课的签到令牌（HMAC，防伪造） */
+/** 取排课的「签到盐日期」（排课开始日的 Y-m-d），让二维码/一键签到令牌跨天失效 */
+function att_salt_date(int $scheduleId): string {
+    // 同一请求内多次生成/校验时缓存，避免反复查库
+    if (!isset($GLOBALS['__att_salt'])) $GLOBALS['__att_salt'] = [];
+    if (isset($GLOBALS['__att_salt'][$scheduleId])) return $GLOBALS['__att_salt'][$scheduleId];
+    try {
+        $st = db()->prepare("SELECT start_time FROM schedule WHERE id=?");
+        $st->execute([$scheduleId]);
+        $t = (string)$st->fetchColumn();
+        // 取排课开始日的日期部分；解析失败返回空串（让令牌校验必然失败，不放开）
+        $d = $t !== '' ? substr($t, 0, 10) : '';
+        $GLOBALS['__att_salt'][$scheduleId] = $d;
+        return $d;
+    } catch (PDOException $e) {
+        return '';
+    }
+}
+
+/** 某次排课的签到令牌（HMAC，防伪造；盐含排课日期，跨天即失效） */
 function att_token(int $scheduleId): string {
-    return substr(hash_hmac('sha256', 'att|' . $scheduleId, att_secret()), 0, 24);
+    return substr(hash_hmac('sha256', 'att|' . $scheduleId . '|' . att_salt_date($scheduleId), att_secret()), 0, 24);
 }
 
 /** 校验签名令牌 */
@@ -96,7 +114,8 @@ function att_sign_url(int $scheduleId): string {
  */
 function att_direct_token(int $scheduleId): string {
     if ($scheduleId <= 0) return '';
-    return substr(hash_hmac('sha256', 'attdirect|' . $scheduleId, att_secret()), 0, 24);
+    // 与二维码令牌同源：盐含排课日期，跨天即失效（避免截图/转发的旧链接被长期使用）
+    return substr(hash_hmac('sha256', 'attdirect|' . $scheduleId . '|' . att_salt_date($scheduleId), att_secret()), 0, 24);
 }
 
 /** 校验一键签到直达令牌 */
@@ -206,16 +225,28 @@ function att_code_try_state(PDO $pdo, int $scheduleId, int $studentId): array {
 function att_code_try_fail(PDO $pdo, int $scheduleId, int $studentId): int {
     if ($scheduleId <= 0 || $studentId <= 0) return 0;
     $now = date('Y-m-d H:i:s');
-    $f   = att_code_try_state($pdo, $scheduleId, $studentId)['fails'] + 1;
+    // 窗口起点：早于该时刻的旧记录视为过期，应重置为 1
+    $windowStart = date('Y-m-d H:i:s', time() - ATT_CODE_LOCK_MIN * 60);
     try {
-        $pdo->prepare("INSERT INTO att_code_try(schedule_id,student_id,fail_count,first_at,last_at) VALUES(?,?,?,?,?)
+        // 原子 UPSERT：用 CASE 表达式在 SQL 内部完成「窗口内+1 / 窗口外重置为 1」，
+        // 避免「读-改-写」三步在并发下相互覆盖（多个请求读到相同旧值 → 锁定计数被低估）
+        $pdo->prepare("INSERT INTO att_code_try(schedule_id,student_id,fail_count,first_at,last_at)
+                       VALUES(?,?,1,?,?)
                        ON CONFLICT(schedule_id,student_id) DO UPDATE SET
-                           fail_count=excluded.fail_count, last_at=excluded.last_at")
-            ->execute([$scheduleId, $studentId, $f, $now, $now]);
-    } catch (PDOException $e) {
+                           fail_count = CASE
+                               WHEN att_code_try.last_at < ? THEN 1
+                               ELSE att_code_try.fail_count + 1
+                           END,
+                           last_at = excluded.last_at")
+            ->execute([$scheduleId, $studentId, $now, $now, $windowStart]);
+        // 读回最新计数（此刻已原子写入）
+        $st = $pdo->prepare("SELECT fail_count FROM att_code_try WHERE schedule_id=? AND student_id=?");
+        $st->execute([$scheduleId, $studentId]);
+        $f = (int)$st->fetchColumn();
         return max(0, ATT_CODE_MAX_TRY - $f);
+    } catch (PDOException $e) {
+        return 0;   // 写入失败按已锁定处理，宁可误锁也不放开穷举
     }
-    return max(0, ATT_CODE_MAX_TRY - $f);
 }
 
 /** 清空失败计数（签到成功后调用） */

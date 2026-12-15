@@ -4,6 +4,7 @@
 //   缴费：finance新增 → lesson_log新增续费流水(change_num=正) → 触发器自动加课时
 //   退费：finance新增退费 → lesson_log新增退费返还流水(change_num=负) → 触发器自动扣减课时
 require_once __DIR__ . '/../auth.php';
+require_once __DIR__ . '/../lib/contract.php';
 require_admin_login();
 $pdo = db();
 $admin = current_admin();
@@ -40,6 +41,8 @@ if (!$stu) {
 }
 
 // 校验关联合同：必须存在、必须属于该学员、必须已签署（待签/作废的合同不能收钱）
+// 注：合同 expire_at 是「签署截止日」，只约束签署动作（contract_sign_do.php 已拦截过期签署），
+//     不影响已生效合同在履约期内的收款 —— 体育培训允许分期/续费补缴。
 $contract = null;
 if ($contractId > 0) {
     $stmt = $pdo->prepare("SELECT id,no,student_id,status,amount,total_lesson FROM contract WHERE id=?");
@@ -57,6 +60,34 @@ if ($act === 'refund' && (int)$stu['remain_lesson'] < $lessons) {
     exit;
 }
 
+// 退费时校验「该合同剩余可退课时」是否足够：只校验学员总课时会出现
+// 「A 合同发 30 课时、B 合同发 50 课时，退 A 合同 50 课时」的跨合同错扣。
+// 口径：本合同已发课时（finance 净额）－ 本合同已消耗课时（lesson_log 上课消耗）。
+if ($act === 'refund' && $contract !== null) {
+    $st = $pdo->prepare("SELECT COALESCE(SUM(CASE WHEN type='缴费' THEN lessons ELSE -lessons END),0) FROM finance WHERE contract_id=?");
+    $st->execute([$contractId]);
+    $bought = (int)$st->fetchColumn();
+    if ($bought === 0) $bought = (int)($contract['total_lesson'] ?? 0);   // 尚未录缴费时按合同课时估算
+    $st = $pdo->prepare("SELECT COALESCE(-SUM(change_num),0) FROM lesson_log WHERE contract_id=? AND type='上课消耗'");
+    $st->execute([$contractId]);
+    $used = (int)$st->fetchColumn();
+    $left = $bought - $used;
+    if ($lessons > $left) {
+        header('Location: ' . site_url('admin/finance.php?act=refund&student_id=' . $studentId . '&contract_id=' . $contractId . '&msg=overlesson'));
+        exit;
+    }
+}
+
+// 退费挂在合同上时，还必须校验金额不超过该合同「已收净额」：
+// 只校验课时会出现「收了 3000 却退 5000」的账，财务口径直接失真。
+if ($act === 'refund' && $contract !== null) {
+    $paidInfo = contract_paid($pdo, $contractId);
+    if ($amount - (float)$paidInfo['net'] > 0.01) {
+        header('Location: ' . site_url('admin/finance.php?act=refund&student_id=' . $studentId . '&contract_id=' . $contractId . '&msg=over'));
+        exit;
+    }
+}
+
 $finType = $act === 'pay' ? '缴费' : '退费';
 $logType = $act === 'pay' ? '续费' : '退费返还';
 $changeNum = $act === 'pay' ? $lessons : -$lessons;
@@ -70,11 +101,12 @@ try {
                    VALUES(?,?,?,?,?,?,?,?,?)")
         ->execute([$studentId, $amount, $finType, $payType, $remark, $admin['username'], $now, $contractId, $lessons]);
 
-    // 写课时流水：触发器会自动同步student.remain_lesson（schedule_id=NULL，共7列6占位符+1NULL）
+    // 写课时流水：触发器会自动同步student.remain_lesson。
+    // contract_id 必须一起落：否则「这份合同收的课时到底用掉没有」永远算不出来。
     $logRemark = $finType . ' ¥' . number_format($amount,2) . ' ' . $lessons . '课时'
         . ($contract ? '（合同 ' . $contract['no'] . '）' : '');
-    $pdo->prepare("INSERT INTO lesson_log(student_id,schedule_id,change_num,type,remark,created_by,created_at) VALUES(?,NULL,?,?,?,?,?)")
-        ->execute([$studentId, $changeNum, $logType, $logRemark, $admin['username'], $now]);
+    $pdo->prepare("INSERT INTO lesson_log(student_id,schedule_id,contract_id,change_num,type,remark,created_by,created_at) VALUES(?,NULL,?,?,?,?,?,?)")
+        ->execute([$studentId, $contractId, $changeNum, $logType, $logRemark, $admin['username'], $now]);
 
     $pdo->commit();
 } catch (PDOException $e) {

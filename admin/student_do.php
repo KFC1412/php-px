@@ -174,7 +174,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $act === 'adjust_lesson') {
     }
 
     // 写课时流水：触发器会自动同步 student.remain_lesson
-    $pdo->prepare("INSERT INTO lesson_log(student_id,schedule_id,change_num,type,remark,created_by,created_at) VALUES(?,NULL,?,'管理员调整',?,?,?)")
+    $pdo->prepare("INSERT INTO lesson_log(student_id,schedule_id,contract_id,change_num,type,remark,created_by,created_at) VALUES(?,NULL,0,?,'管理员调整',?,?,?)")
         ->execute([$sid, $change, $remark, $admin['username'], date('Y-m-d H:i:s')]);
 
     log_operation('课时调整', "学员={$stu['name']} ID={$sid} 变动=" . ($change > 0 ? '+' : '') . "{$change} 原因={$remark}");

@@ -1,6 +1,7 @@
 <?php
 // 管理员请假审核列表（支持按学员过滤）
 require_once __DIR__ . '/header.php';
+require_once __DIR__ . '/../lib/leave_audit.php';   // leave_makeup_meta()：补课状态文案口径
 $pdo = db();
 $statusFilter = $_GET['status'] ?? '';
 $stuFilter = (int)($_GET['student_id'] ?? 0);
@@ -8,9 +9,10 @@ $auditMap = [0=>'待审', 1=>'通过', 2=>'驳回'];
 $auditCls = [0=>'orange', 1=>'green', 2=>'red'];
 
 $sql = "SELECT la.*, s.start_time, s.end_time, s.coach_id, s.coach_ids, s.student_id, s.student_ids, st.name AS stu_name, st.phone AS stu_phone,
-               cr.name AS course_name
+               cr.name AS course_name, sk.start_time AS mk_time, sk.status AS mk_status
         FROM leave_apply la
         LEFT JOIN schedule s  ON la.schedule_id = s.id
+        LEFT JOIN schedule sk ON la.makeup_schedule_id = sk.id
         LEFT JOIN student st ON la.student_id  = st.id
         LEFT JOIN course cr  ON s.course_id    = cr.id";
 $params = [];
@@ -65,9 +67,9 @@ if ($stuFilter > 0) {
         <?php endif; ?>
     </form>
     <div class="table-wrap"><table class="grid">
-        <tr><th>ID</th><th>申请时间</th><th>学员</th><th>排课时间</th><th>课程/教练</th><th>请假原因</th><th>状态</th><th>审核人/时间</th><th>操作</th></tr>
+        <tr><th>ID</th><th>申请时间</th><th>学员</th><th>排课时间</th><th>课程/教练</th><th>请假原因</th><th>状态</th><th>审核人/时间</th><th>补课</th><th>操作</th></tr>
         <?php if (!$list): ?>
-            <tr><td colspan="9" style="color:#999;text-align:center">暂无请假申请</td></tr>
+            <tr><td colspan="10" style="color:#999;text-align:center">暂无请假申请</td></tr>
         <?php else: foreach ($list as $r): ?>
             <tr>
                 <td><?= (int)$r['id'] ?></td>
@@ -81,10 +83,39 @@ if ($stuFilter > 0) {
                 <td><?= xclean($r['reason']) ?></td>
                 <td><span class="badge <?= $auditCls[$r['audit_status']] ?? 'gray' ?>"><?= $auditMap[$r['audit_status']] ?? '?' ?></span></td>
                 <td><?= xclean($r['audit_by']) ?> <?= $r['audit_time'] ? '<br>' . xclean($r['audit_time']) : '' ?></td>
+                <td><?php
+                    // 补课状态：只对「已通过」的请假有意义（未通过时这节课本来就要上）
+                    // 口径统一由 leave_makeup_meta() 给出，避免这里和别处各写一套判断
+                    $mid = (int)($r['makeup_schedule_id'] ?? 0);
+                    $mk  = ['—', 'gray'];
+                    if ((int)$r['audit_status'] === 1) {
+                        $mkSched = $mid > 0
+                            ? ['status' => (int)($r['mk_status'] ?? 0), 'start_time' => (string)($r['mk_time'] ?? '')]
+                            : null;
+                        [$mkTxt, $mkCls] = leave_makeup_meta($r, $mkSched);
+                        if ($mid <= 0) $mkCls = 'orange';
+                        if ($mid > 0 && (int)($r['mk_status'] ?? 0) !== 3 && (string)($r['mk_time'] ?? '') !== '') {
+                            $mkTxt .= '<br><span style="font-size:12px;color:#666">' . xclean((string)$r['mk_time']) . '</span>';
+                        }
+                        $mk = [$mkTxt, $mkCls];
+                    } elseif ((int)$r['audit_status'] === 0) {
+                        $mk = ['待审后安排', 'gray'];
+                    }
+                    echo '<span class="badge ' . $mk[1] . '">' . $mk[0] . '</span>';
+                ?></td>
                 <td>
                     <?php if ((int)$r['audit_status'] === 0): ?>
                         <a href="<?= site_url('admin/leave_do.php?act=pass&id=' . $r['id'] . '&csrf_token=' . csrf_token()) ?>" onclick="return confirm('确认通过该请假申请？')" class="btn small">通过</a>
                         <a href="<?= site_url('admin/leave_do.php?act=reject&id=' . $r['id'] . '&csrf_token=' . csrf_token()) ?>" onclick="return confirm('确认驳回该请假申请？')" class="btn small red">驳回</a>
+                    <?php elseif ((int)$r['audit_status'] === 1): ?>
+                        <?php
+                        $needMakeup = (int)($r['makeup_schedule_id'] ?? 0) <= 0 || (int)($r['mk_status'] ?? 0) === 3;
+                        ?>
+                        <?php if ($needMakeup): ?>
+                            <a class="btn small" href="<?= site_url('admin/schedule.php?act=add&makeup_leave=' . (int)$r['id']) ?>">安排补课</a>
+                        <?php else: ?>
+                            <a class="btn small gray" href="<?= site_url('admin/schedule.php?date=' . substr((string)$r['mk_time'], 0, 10)) ?>">查看补课</a>
+                        <?php endif; ?>
                     <?php else: ?>
                         <span style="color:#999">已处理</span>
                     <?php endif; ?>

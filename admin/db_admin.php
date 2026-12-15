@@ -11,6 +11,7 @@ require_once __DIR__ . '/db_admin_guard.php';
 require_once __DIR__ . '/db_admin_ops.php';
 require_once __DIR__ . '/db_admin_secure.php';
 require_once __DIR__ . '/../lib/qr.php';   // 本地二维码（动态口令绑定扫码用，离线生成）
+require_once __DIR__ . '/debug_lib.php';   // 单表完全重置（集成在数据库管理内，受 debug_mode 开关控制）
 
 // 二次验证关卡：未验证 / 已过期 / 换了浏览器，一律跳转验证页
 // 注意：本行以下的所有代码（含 SQL 控制台的写操作）都不会在未通过验证时执行
@@ -30,7 +31,7 @@ if ($act === 'security') {
         exit;
     }
     if (!empty($_GET['totp_new'])) {
-        $_SESSION['dbm_totp_pending'] = dbm_totp_new_secret();
+        sess_set('dbm_totp_pending', dbm_totp_new_secret());   // 会话锁已在鉴权后释放，这里用 sess_set 自动重开
         header('Location: ' . dbm_url(['act' => 'security']));
         exit;
     }
@@ -273,6 +274,7 @@ $linkStruct = fn(string $tb) => dbm_url(['act' => 'structure', 'table' => $tb]);
         <a href="<?= dbm_url(['act' => 'glossary']) ?>" class="<?= $act === 'glossary' ? 'on' : '' ?>">字段中文速查</a>
         <a href="<?= dbm_url(['act' => 'sql']) ?>" class="<?= $act === 'sql' ? 'on' : '' ?>">SQL 控制台</a>
         <a href="<?= dbm_url(['act' => 'history']) ?>" class="<?= $act === 'history' ? 'on' : '' ?>">操作记录与回滚</a>
+        <a href="<?= dbm_url(['act' => 'reset']) ?>" class="<?= $act === 'reset' ? 'on' : '' ?>">单表重置</a>
         <a href="<?= dbm_url(['act' => 'security']) ?>" class="<?= $act === 'security' ? 'on' : '' ?>">安全设置</a>
         <a href="<?= site_url('admin/backup.php') ?>">数据库备份</a>
         <?php if ($t !== ''): ?>
@@ -767,6 +769,127 @@ function toggleAllDetails(open) {
 }
 </script>
 
+<?php /* ==================== 5.5 单表完全重置（调试模式） ==================== */ ?>
+<?php elseif ($act === 'reset'): ?>
+<?php
+$resetOn = debug_mode_enabled();
+$resetWhitelist = debug_reset_whitelist();
+$resetMsg = (string)($_GET['msg'] ?? '');
+$resetDone = preg_replace('/[^a-zA-Z0-9_]/', '', (string)($_GET['done'] ?? ''));
+?>
+<div class="card">
+    <h2>单表完全重置</h2>
+
+    <?php if ($resetMsg === 'mode_ok'): ?>
+        <div class="msg ok mt8">调试模式开关已更新</div>
+    <?php endif; ?>
+
+    <?php /* 调试模式开关：直接放在本页，无需跳转系统模式 */ ?>
+    <div class="msg info" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+        <span>调试模式：</span>
+        <strong style="color:<?= $resetOn ? '#d93026' : '#646a73' ?>"><?= $resetOn ? '已开启' : '已关闭' ?></strong>
+        <form method="post" action="<?= site_url('admin/system_mode_do.php') ?>" style="display:inline;margin:0"
+              onsubmit="return confirm('确认<?= $resetOn ? '关闭' : '开启' ?>调试模式？');">
+            <?= csrf_field() ?>
+            <input type="hidden" name="mode" value="debug">
+            <input type="hidden" name="value" value="<?= $resetOn ? '0' : '1' ?>">
+            <input type="hidden" name="back" value="db_admin">
+            <button type="submit" class="btn small <?= $resetOn ? 'gray' : 'red' ?>"><?= $resetOn ? '关闭调试模式' : '开启调试模式' ?></button>
+        </form>
+        <span class="dbm-note" style="flex:1;min-width:180px">重置功能受调试模式保护；关闭后所有重置入口失效。</span>
+    </div>
+
+    <?php if (!$resetOn): ?>
+        <div class="msg warn mt8">
+            注意：调试模式未开启，下方重置操作不可用。点上方「开启调试模式」即可在本页启用。
+        </div>
+    <?php else: ?>
+        <div class="msg err">
+            <b>危险操作：</b>重置会<b>永久清空</b>该表全部数据，并把自增 ID 归零（下一条从 1 开始），<b>不可撤销</b>。
+            执行前系统会先自动全库备份（见「操作记录与回滚」）。核心系统表（用户、配置、同步队列、日志等）已禁止重置。
+        </div>
+
+        <?php if ($resetMsg === 'reset_ok'): ?>
+            <div class="msg ok mt8">已完全重置数据表：<?= xclean($resetDone) ?>（数据清空，ID 从 1 重新开始）</div>
+        <?php elseif ($resetMsg === 'reset_err'): ?>
+            <div class="msg err mt8">重置失败，请查看操作日志</div>
+        <?php elseif ($resetMsg === 'confirm_err'): ?>
+            <div class="msg warn mt8">⚠ 二次确认未通过，请输入完整表名</div>
+        <?php endif; ?>
+
+        <div class="dbm-bar mt8">
+            <input type="text" id="resetFilter" placeholder="筛选表名 / 说明…" oninput="filterReset(this.value)">
+            <span class="dbm-note">仅白名单内的业务表可重置</span>
+        </div>
+
+        <div class="table-wrap"><table class="grid" id="resetTable">
+            <tr>
+                <th style="width:190px">表名</th>
+                <th>说明</th>
+                <th style="width:80px">记录数</th>
+                <th style="width:220px">被引用（重置后建议一并处理）</th>
+                <th style="width:90px">操作</th>
+            </tr>
+            <?php foreach ($resetWhitelist as $tb => $label): ?>
+                <?php
+                try { $cnt = dbm_count($pdo, $tb); } catch (Throwable $e) { $cnt = -1; }
+                $refs = debug_referenced_by($pdo, $tb);
+                ?>
+                <tr>
+                    <td class="dbm-tbl-list"><code><?= xclean($tb) ?></code></td>
+                    <td><?= xclean($label) ?></td>
+                    <td><?= $cnt >= 0 ? number_format($cnt) : '—' ?></td>
+                    <td class="dbm-note">
+                        <?php if ($refs): ?>
+                            <?php foreach ($refs as $rf): ?>
+                                <span class="badge gray" title="该表引用了本表数据"><?= xclean($rf) ?></span>
+                            <?php endforeach; ?>
+                        <?php else: ?>—<?php endif; ?>
+                    </td>
+                    <td>
+                        <button type="button" class="btn small red"
+                                onclick="askReset('<?= xclean($tb) ?>','<?= xclean($label) ?>')">重置</button>
+                    </td>
+                </tr>
+            <?php endforeach; ?>
+        </table></div>
+
+        <div class="msg info mt8">
+            <b>禁止重置的核心表：</b>users（管理员账号）、web_setting（全站配置）、lesson_log（课时流水）、operation_log（操作日志）、
+            login_guard（登录限流）、sync_*（云端同步）、sqlite_*（SQLite 内部表）。<br>
+            每次重置都会写入操作日志，含操作人、时间、表名、清空行数及残留引用提示。
+        </div>
+
+        <script>
+        function filterReset(kw) {
+            kw = (kw || '').toLowerCase();
+            var rows = document.querySelectorAll('#resetTable tr');
+            for (var i = 1; i < rows.length; i++) {
+                rows[i].style.display = rows[i].textContent.toLowerCase().indexOf(kw) >= 0 ? '' : 'none';
+            }
+        }
+        function askReset(table, label) {
+            var input = prompt(
+                '即将完全重置「' + label + '」(' + table + ')\n' +
+                '全部数据会被清空，ID 从 1 重新开始，且不可撤销。\n\n' +
+                '请输入表名 ' + table + ' 以确认：'
+            );
+            if (input === null) return;
+            if (input.trim() !== table) { alert('表名不正确，已取消'); return; }
+            var f = document.createElement('form');
+            f.method = 'POST';
+            f.action = <?= json_encode(site_url('admin/debug_tools_do.php'), JSON_UNESCAPED_SLASHES) ?>;
+            var a = document.createElement('input'); a.type='hidden'; a.name='csrf_token';
+            a.value = <?= json_encode(csrf_token(), JSON_UNESCAPED_SLASHES) ?>; f.appendChild(a);
+            var b = document.createElement('input'); b.type='hidden'; b.name='table'; b.value=table; f.appendChild(b);
+            var c = document.createElement('input'); c.type='hidden'; c.name='confirm_table'; c.value=input.trim(); f.appendChild(c);
+            var d = document.createElement('input'); d.type='hidden'; d.name='back'; d.value='db_admin'; f.appendChild(d);
+            document.body.appendChild(f); f.submit();
+        }
+        </script>
+    <?php endif; ?>
+</div>
+
 <?php /* ==================== 6. SQL 控制台 ==================== */ ?>
 <?php elseif ($act === 'sql'): ?>
 <div class="card">
@@ -1112,8 +1235,10 @@ $pendingTotp = (string)($_SESSION['dbm_totp_pending'] ?? '');
             <a href="<?= xclean($totpNowUri) ?>" class="btn small gray">在手机上打开绑定链接</a>
             <span class="dbm-note">手机点开可直接唤起验证器 App；也可手动输入上面的密钥。</span>
         </div>
-        <div class="dbm-qr" id="dbmQrNow" style="display:none">
-            <?= qr_svg($totpNowUri, ['size' => 200, 'margin' => 2, 'alt' => '动态口令绑定二维码']) ?>
+        <div class="dbm-qr" id="dbmQrNow" style="display:none"
+             data-src="<?= xclean(site_url('admin/db_admin_qr.php')) ?>">
+            <?php /* 二维码改为点击时按需取图（db_admin_qr.php）：这里本身是 display:none，
+                      以前同步生成等于每次打开本页都白算一遍，实测让本页慢 140ms 左右。 */ ?>
             <div class="dbm-qr-cap">用验证器 App 扫描此码即可在本机添加（内容与上方的绑定链接相同）</div>
         </div>
 
@@ -1158,7 +1283,9 @@ $pendingTotp = (string)($_SESSION['dbm_totp_pending'] ?? '');
             <div class="dbm-note">推荐用手机验证器 App（Google Authenticator / Microsoft Authenticator / 1Password 等）直接扫码。</div>
         </div>
         <div class="dbm-qr">
-            <?= qr_svg($pendUri, ['size' => 220, 'margin' => 2, 'alt' => '动态口令绑定二维码']) ?>
+            <?php /* 与「已启用」分支同样改为按需取图：pending=1 表示绑定待确认的新密钥 */ ?>
+            <img src="<?= xclean(site_url('admin/db_admin_qr.php?pending=1')) ?>" width="220" height="220"
+                 alt="动态口令绑定二维码">
             <div class="dbm-qr-cap">
                 扫不出来？在 App 中手动添加密钥：<br>
                 <span style="font-family:Consolas,monospace; font-size:15px; letter-spacing:2px; color:#333"><?= xclean(dbm_totp_group($pendingTotp)) ?></span>
@@ -1342,33 +1469,90 @@ function checkRecode(f) {
 
 <script>
 // 二维码折叠开关（安全设置页：已启用动态口令时按需展示绑定二维码）
+// 首次展开时才向 db_admin_qr.php 取图（懒加载）：生成一张二维码约 140ms，
+// 而这里默认折叠，没必要每次打开页面都白算一遍。
 function dbmQrToggle(id, btn) {
     var el = document.getElementById(id);
     if (!el) return;
     var show = (el.style.display === 'none' || el.style.display === '');
     el.style.display = show ? 'block' : 'none';
+    if (show && el.getAttribute('data-src') && !el.getAttribute('data-loaded')) {
+        el.setAttribute('data-loaded', '1');
+        var img = document.createElement('img');
+        img.alt = '动态口令绑定二维码';
+        img.width = 200;
+        img.height = 200;
+        img.src = el.getAttribute('data-src');
+        el.insertBefore(img, el.firstChild);   // 插在说明文字之前，保持「先图后说明」
+    }
     if (btn && btn.tagName === 'BUTTON') {
         btn.innerText = show ? '收起绑定二维码' : '显示绑定二维码';
     }
 }
 
-// 二次验证剩余时间倒计时（状态条上的 dbmLeft）
+// 二次验证剩余时间倒计时 + 到点锁死页面
+// 安全要求：验证一旦失效，立即禁用本页所有数据操作（按钮/表单/链接），
+// 并跳转到验证页重新认证 —— 不允许"看着已失效却还能操控数据"。
 (function () {
     var el = document.getElementById('dbmLeft');
     if (!el) return;
     var left = parseInt(el.getAttribute('data-left') || '0', 10);
+    var verifyUrl = <?= json_encode(dbm_guard_verify_url('timeout'), JSON_UNESCAPED_SLASHES) ?>;
+    var locked = false;
+
     function pad(n) { return (n < 10 ? '0' : '') + n; }
-    function tick() {
-        if (left <= 0) {
-            el.textContent = '已失效';
-            el.style.color = '#c62828';
-            return;
+
+    // 锁定整个页面：禁用所有按钮/输入/表单，并阻止链接跳转
+    function lockPage() {
+        if (locked) return;
+        locked = true;
+        el.textContent = '已失效 · 已锁定';
+        el.style.color = '#c62828';
+
+        // 禁用按钮与表单控件
+        var controls = document.querySelectorAll('button, input, select, textarea');
+        for (var i = 0; i < controls.length; i++) {
+            // 保留"重新验证"相关按钮可用（如果页面里有），其余全部禁用
+            controls[i].disabled = true;
         }
+        // 拦截所有点击事件（链接点了直接跳验证页）
+        document.addEventListener('click', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            window.location.href = verifyUrl;
+        }, true);
+
+        // 遮罩提示
+        var mask = document.createElement('div');
+        mask.setAttribute('style',
+            'position:fixed;top:0;left:0;right:0;bottom:0;z-index:99999;background:rgba(0,0,0,.55);' +
+            'display:flex;align-items:center;justify-content:center;');
+        mask.innerHTML =
+            '<div style="background:#fff;border-radius:12px;padding:32px 40px;max-width:420px;text-align:center;' +
+            'box-shadow:0 12px 40px rgba(0,0,0,.3)">' +
+            
+            '<h2 style="margin:12px 0 8px;font-size:20px">二次验证已失效</h2>' +
+            '<p style="color:#646a73;font-size:14px;line-height:1.7;margin:0 0 20px">' +
+            '为保障数据安全，数据库操作已全部锁定。<br>请重新验证后继续。</p>' +
+            '<a href="' + verifyUrl + '" style="display:inline-block;padding:10px 22px;background:#1565c0;' +
+            'color:#fff;border-radius:6px;text-decoration:none;font-size:14px">重新验证</a>' +
+            '</div>';
+        document.body.appendChild(mask);
+
+        // 3 秒后自动跳转验证页（用户也可点上面的按钮立即跳）
+        setTimeout(function () { window.location.href = verifyUrl; }, 3000);
+    }
+
+    function tick() {
+        if (left <= 0) { lockPage(); return; }
         el.textContent = pad(Math.floor(left / 60)) + ':' + pad(left % 60);
         left--;
         setTimeout(tick, 1000);
     }
     tick();
+
+    // 服务端下发的剩余时间为 0（例如信任设备放行、或刚好多到点）→ 立即锁定
+    if (left <= 0) lockPage();
 })();
 </script>
 

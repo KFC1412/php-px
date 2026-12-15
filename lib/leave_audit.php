@@ -68,6 +68,67 @@ function leave_belongs_coach(array $la, int $coachId): bool {
 }
 
 /**
+ * 补课闭环：把「这次请假」与「补的那节课」绑起来。
+ *
+ * 业务口径（写进页面提示，避免家长误解）：
+ *   · 请假通过时**不扣**课时（本次课不计课时）；
+ *   · 补课那天照常上课、照常扣 1 课时 —— 相当于把请掉的这节课挪到补课那天上；
+ *   · 一次请假原则上补一次；原补课若被取消（status=3），允许重新安排，覆盖旧关联。
+ *
+ * @return array{ok:bool, code:string} code: ok | badleave | notpassed | handled | badsched | dberr
+ */
+function leave_makeup_save(PDO $pdo, int $leaveId, int $schedId): array {
+    $la = leave_load($pdo, $leaveId);
+    if (!$la) return ['ok' => false, 'code' => 'badleave'];
+    if ((int)$la['audit_status'] !== 1) return ['ok' => false, 'code' => 'notpassed'];
+
+    // 新排课必须存在、且包含该学员（防止补课挂到别人课上）
+    $st = $pdo->prepare("SELECT id, status, student_id, student_ids, start_time FROM schedule WHERE id=?");
+    $st->execute([$schedId]);
+    $sc = $st->fetch();
+    if (!$sc) return ['ok' => false, 'code' => 'badsched'];
+    if (!in_array((int)$la['student_id'], sched_id_list($sc, 'student_ids', 'student_id'), true)) {
+        return ['ok' => false, 'code' => 'badsched'];
+    }
+
+    // 已有补课（不论是否同一节课）→ 只要那节课没被取消，就视为「已安排」，不重复挂。
+    // 以前这里写成 $oldId !== $schedId 才拦，导致同一个排课被重复提交时会重复写库、
+    // 重复给学员发「补课已安排」通知。已安排要改期，请先取消那节课再重排。
+    $oldId = (int)($la['makeup_schedule_id'] ?? 0);
+    if ($oldId > 0) {
+        $q = $pdo->prepare("SELECT status FROM schedule WHERE id=?");
+        $q->execute([$oldId]);
+        $oldStatus = $q->fetchColumn();
+        if ($oldStatus !== false && (int)$oldStatus !== 3) return ['ok' => false, 'code' => 'handled'];
+    }
+
+    try {
+        // makeup_at 存的是**补课上课时间**（与列表「已补课 时间」一致），不是安排时刻
+        $pdo->prepare("UPDATE leave_apply SET makeup_schedule_id=?, makeup_at=? WHERE id=?")
+            ->execute([$schedId, (string)$sc['start_time'], $leaveId]);
+    } catch (PDOException $e) {
+        return ['ok' => false, 'code' => 'dberr'];
+    }
+
+    log_operation('安排补课', "请假ID={$leaveId} 学员={$la['stu_name']} 原课=" . ($la['start_time'] ?? '')
+        . " 补课排课ID={$schedId} 时间=" . $sc['start_time']);
+    notice_to_student((int)$la['student_id'], '补课已安排',
+        '您 ' . ($la['start_time'] ?? '') . ' 请假的这节课，已安排在 ' . $sc['start_time'] . ' 补课，请按时到场；'
+        . '补课当天照常计 1 课时。', true);
+
+    return ['ok' => true, 'code' => 'ok'];
+}
+
+/** 请假的补课展示文案：[文案, 徽章类] */
+function leave_makeup_meta(array $la, ?array $sched = null): array {
+    $mid = (int)($la['makeup_schedule_id'] ?? 0);
+    if ($mid <= 0) return ['未安排', 'gray'];
+    if (!$sched) return ['已安排', 'green'];
+    if ((int)$sched['status'] === 3) return ['补课已取消，可重排', 'red'];
+    return ['已补课 ' . (string)$sched['start_time'], 'green'];
+}
+
+/**
  * 执行审核
  * @param string $act   pass | reject
  * @param string $actor 审核人标识，写入 leave_apply.audit_by（后台用用户名；教练端用「教练:姓名」）
@@ -106,12 +167,18 @@ function leave_audit(PDO $pdo, int $leaveId, string $act, string $actor): array 
             }
 
             // 写一条 0 变动流水作为审核凭证（change_num=0 不影响 remain_lesson）
-            $pdo->prepare("INSERT INTO lesson_log(student_id,schedule_id,change_num,type,remark,created_by,created_at)
-                           VALUES(?,?,0,'请假通过','请假申请已通过，该学员本次课不消耗课时',?,?)")
+            $pdo->prepare("INSERT INTO lesson_log(student_id,schedule_id,contract_id,change_num,type,remark,created_by,created_at)
+                           VALUES(?,?,0,0,'请假通过','请假申请已通过，该学员本次课不消耗课时',?,?)")
                 ->execute([$la['student_id'], $schedId, $actor, $now]);
 
+            // ⚠️ 清理该学员在本课的考勤记录：请假通过后不再参与考勤，
+            //    若学员此前已扫码签到（attendance 已有出勤记录），必须一并删除，
+            //    否则会出现「学员端显示已出勤，但 finish 不扣课时」的口径错位。
+            $pdo->prepare("DELETE FROM attendance WHERE schedule_id=? AND student_id=?")
+                ->execute([$schedId, (int)$la['student_id']]);
+
             $title   = '请假审核已通过';
-            $content = '您的请假申请（排课时间：' . $la['start_time'] . '）已审核通过，本次课程无需到场且不消耗课时。';
+            $content = '您的请假申请（排课时间：' . $la['start_time'] . '）已审核通过，本次课程无需到场且不消耗课时，此前的签到记录已清除。';
         } else {
             $pdo->prepare("UPDATE leave_apply SET audit_status=2, audit_by=?, audit_time=? WHERE id=?")
                 ->execute([$actor, $now, $leaveId]);

@@ -199,18 +199,28 @@ class Supabase
     private function viaCurl(string $method, string $url, array $headers, string $body): array
     {
         $ch = curl_init();
-        curl_setopt_array($ch, [
+        $opts = [
             CURLOPT_URL            => $url,
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_CUSTOMREQUEST  => $method,
             CURLOPT_HTTPHEADER     => $headers,
             CURLOPT_CONNECTTIMEOUT => min(10, $this->timeout),
             CURLOPT_TIMEOUT        => $this->timeout,
+            // 证书校验始终开启，绝不为图省事关掉（防止中间人攻击）
             CURLOPT_SSL_VERIFYPEER => true,
             CURLOPT_SSL_VERIFYHOST => 2,
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_HEADER         => false,
-        ]);
+        ];
+        // CA 根证书包：虚拟主机常缺系统 CA 导致 curl 错误 60。
+        // 优先级：php.ini 的 curl.cainfo → 项目内置 cacert.pem（自包含，无需改主机配置）。
+        $ca = (string)ini_get('curl.cainfo');
+        if ($ca === '' || !is_file($ca)) {
+            $bundled = dirname(__DIR__) . '/lib/cacert.pem'; // 项目根目录/lib/cacert.pem
+            if (is_file($bundled)) $ca = $bundled;
+        }
+        if ($ca !== '' && is_file($ca)) $opts[CURLOPT_CAINFO] = $ca;
+        curl_setopt_array($ch, $opts);
         if ($body !== '') curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
 
         $resp = curl_exec($ch);

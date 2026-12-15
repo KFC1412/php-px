@@ -42,7 +42,7 @@ function sync_default_config(): array
         'delete_guard'  => 30,                      // 单次同步删除占比上限（%），超过则中止
         'guard_mode'    => 'warn',                  // 操作前比对发现不一致时：warn=仅记录 / block=拒绝操作 / cloud=以云端为准
         // ---- 差异实时推送 ----
-        'autopush'           => 1,                  // 每个请求收尾自动推送本次变更（0=关，改由定时/手动触发）
+        'autopush'           => 0,                  // 每个请求收尾自动推送本次变更（默认关，改由定时/手动触发）
         'autopush_max'       => 200,                // 单次自动推送最多处理多少条队列项
         'autopush_skip_over' => 500,                // 队列积压超过此数就跳过自动推送（避免个别请求被拖慢）
         'auto_del_limit'     => 100,                // 单次推送中单表删除条数上限，超过需显式强制（防误删批量传播）
@@ -1098,6 +1098,19 @@ function sync_flush_queue(array $opt = []): array
     if (!$rows) return $res;
 
     $force = !empty($opt['force']);
+
+    // 自动推送（请求收尾触发）跳过「已连续失败多次」的项：
+    // 这类失败通常是云端不可达或证书校验不通过，再试也是白等一个超时，
+    // 而它若留在路径上，会让每一次页面访问都慢几秒。
+    // 手动推送（后台按钮 / cron）传 auto=0，不受此限制。
+    if (!empty($opt['auto'])) {
+        $cap  = defined('SYNC_AUTO_MAX_TRIES') ? (int)SYNC_AUTO_MAX_TRIES : 5;
+        $rows = array_values(array_filter($rows, fn($r) => (int)($r['tries'] ?? 0) < $cap));
+        if (!$rows) {
+            return array_merge($res, ['note' => '待重试项均已连续失败 ' . $cap . ' 次以上，自动推送跳过']);
+        }
+    }
+
     $modes = sync_table_modes();
 
     $byTbl = [];
@@ -1157,6 +1170,9 @@ function sync_flush_queue(array $opt = []): array
                 $res['ok']       = false;
                 $res['errors'][] = $tbl . '：' . $up['err'];
                 sync_queue_fail($itemIds, $up['err']); // 保留队列项，下次重试
+                // 连接层失败（curl/SSL/超时）说明整个云端都不通，后面的表必然同样失败，
+                // 没必要再逐个表各挨一次网络超时 —— 直接收工。
+                if (preg_match('/curl|SSL|证书|超时|timed out|refused|resolve/i', (string)$up['err'])) break;
                 continue;
             }
             $res['pushed']  += count($upserts);
@@ -1201,7 +1217,7 @@ function sync_autopush(): array
         if ($over > 0 && $n > $over) {
             return ['ok' => true, 'note' => "队列积压 {$n} 条，跳过自动推送（请用定时任务或后台手动推送）"];
         }
-        return sync_flush_queue(['max' => (int)$cfg['autopush_max']]);
+        return sync_flush_queue(['max' => (int)$cfg['autopush_max'], 'auto' => true]);
     } catch (Throwable $e) {
         return ['ok' => false, 'err' => $e->getMessage()];
     } finally {

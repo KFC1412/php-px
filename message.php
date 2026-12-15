@@ -26,6 +26,8 @@ require __DIR__ . '/header.php';
             <label>留言内容</label>
             <div class="ctrl"><textarea name="content" id="content" maxlength="500" required></textarea></div>
         </div>
+        <?php require_once __DIR__ . '/lib/legal.php'; ?>
+        <?= legal_consent_field('留言信息仅用于回复本次咨询，处理完毕后按公示期限保存', false) ?>
         <div class="form-row">
             <label></label>
             <div class="ctrl"><button type="submit">提交留言</button></div>

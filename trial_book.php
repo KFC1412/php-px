@@ -7,8 +7,7 @@ $courses = $pdo->query("SELECT id,name FROM course ORDER BY id ASC")->fetchAll()
 // 从课程页/首页点「预约体验」进来时预选该课程
 $preCourse = (int)($_GET['course_id'] ?? 0);
 
-// 分享用二维码地址：带课程时二维码也带上该课程，扫码后表单自动选中
-$qrShareUrl  = $preCourse > 0 ? site_url('trial_book.php?course_id=' . $preCourse) : site_url('trial_book.php');
+// 分享二维码：地址由 qr.php?t=share&cid=N 按同一规则生成（带课程时扫码后自动选中该课程）
 $qrShareName = '';
 foreach ($courses as $c) {
     if ((int)$c['id'] === $preCourse) { $qrShareName = (string)$c['name']; break; }
@@ -54,6 +53,8 @@ require __DIR__ . '/header.php';
             <label>备注</label>
             <div class="ctrl"><textarea name="remark" id="remark" maxlength="200"></textarea></div>
         </div>
+        <?php require_once __DIR__ . '/lib/legal.php'; ?>
+        <?= legal_consent_field('体验课预约仅用于联系与安排试听，不会用于营销推送', true) ?>
         <div class="form-row">
             <label></label>
             <div class="ctrl"><button type="submit">提交预约</button></div>
@@ -66,7 +67,9 @@ require __DIR__ . '/header.php';
     <h2>分享预约<?= $qrShareName !== '' ? ' · ' . xclean($qrShareName) : '' ?></h2>
     <div class="qr-row">
         <div class="qr-cell">
-            <?= qr_svg($qrShareUrl, ['size' => 170, 'margin' => 2, 'alt' => '体验课预约二维码']) ?>
+            <?php /* 二维码改为按需图片（qr.php），页面不再等二维码计算 */ ?>
+            <img class="qr-img" src="<?= site_url('qr.php?t=share' . ($preCourse > 0 ? '&cid=' . (int)$preCourse : '')) ?>"
+                 width="170" height="170" alt="体验课预约二维码">
             <div class="qr-cap">
                 扫码打开预约表单<br>
                 <span style="color:#aaa"><?= $qrShareName !== '' ? '（已预选「' . xclean($qrShareName) . '」）' : '（可自选课程）' ?></span>

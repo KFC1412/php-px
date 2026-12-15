@@ -4,6 +4,8 @@
 // 功能：建表+索引+触发器+默认管理员账号+官网默认内容
 
 require __DIR__ . '/../config.php';
+// schema_split_sql() 已搬到 lib/schema.php（请求路径不再加载它），这里显式引入
+require_once __DIR__ . '/../lib/schema.php';
 
 $pdo = db();
 

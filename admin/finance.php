@@ -238,6 +238,8 @@ $arrears = $pdo->query("SELECT id, name, phone, remain_lesson FROM student WHERE
     <div class="btnbar">
         <a href="<?= site_url('admin/finance.php?act=pay') ?>" class="btn">缴费录入</a>
         <a href="<?= site_url('admin/finance.php?act=refund') ?>" class="btn red">退费录入</a>
+        <a href="<?= site_url('admin/refund.php') ?>" class="btn gray">退费申请（审批流）</a>
+        <a href="<?= site_url('admin/export.php?type=finance&month=' . $monthGet) ?>" class="btn gray">导出本月 CSV</a>
     </div>
     <form method="get" style="margin-bottom:8px;">
         <input type="month" name="month" value="<?= xclean($monthGet) ?>" style="width:auto;display:inline-block">
