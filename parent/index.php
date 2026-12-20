@@ -38,6 +38,13 @@ $nt = $pdo->prepare("SELECT id,title,content,created_at FROM notice_user WHERE s
 $nt->execute([$sid]);
 $noticeList = $nt->fetchAll();
 
+// 健康与异常记录（v13）：家长最该知道的两件事 —— 孩子的健康告知、课上有没有受过伤
+// 注意：家长端只读，确认动作在后台（admin/injury.php）由管理员登记家长意见
+require_once __DIR__ . '/../lib/injury.php';
+$injList = injury_list($pdo, $sid, -1, 5);
+$healthNote = trim((string)($stu['health_note'] ?? ''));
+$healthAck  = trim((string)($stu['health_ack_at'] ?? ''));
+
 $pageTitle = '孩子概览';
 ?>
 <div class="card">
@@ -53,6 +60,20 @@ $pageTitle = '孩子概览';
             <th>合同</th><td><a href="<?= site_url('parent/contract.php') ?>">查看孩子的全部合同 ›</a></td></tr>
     </table>
 </div>
+
+<?php if ($remain <= 0): ?>
+<div class="msg err">
+    <b>孩子的课时已用完</b>，无法继续排课或补课。请尽快到前台办理续费，续费后即可恢复约课。
+    <?php $cphone = site_config('contact_phone') ?: ''; ?>
+    <?php if ($cphone !== ''): ?>咨询电话：<b><?= xclean($cphone) ?></b><?php endif; ?>
+</div>
+<?php elseif ($remain <= 3): ?>
+<div class="msg warn">
+    <b>孩子只剩 <?= $remain ?> 节课时</b>，建议尽快续费 —— 课时用完后将无法继续排课与申请补课。
+    <?php $cphone = site_config('contact_phone') ?: ''; ?>
+    <?php if ($cphone !== ''): ?>可致电 <b><?= xclean($cphone) ?></b> 或联系教练安排续费。<?php endif; ?>
+</div>
+<?php endif; ?>
 
 <?php if ($pendList): ?>
 <div class="card">
@@ -88,6 +109,36 @@ $pageTitle = '孩子概览';
             </tr>
         <?php endforeach; endif; ?>
     </table></div>
+</div>
+
+<div class="card">
+    <h2>健康与异常记录</h2>
+    <table class="grid" style="width:100%">
+        <tr><th style="width:110px">健康告知</th>
+            <td><?php if ($healthNote !== ''): ?><span style="color:#b71c1c"><?= nl2br(xclean($healthNote)) ?></span>
+                <?php if ($healthAck !== ''): ?><span class="badge green">已确认</span><?php else: ?><span class="badge orange">待确认</span><?php endif; ?>
+            <?php else: ?><span style="color:#999">机构尚未登记，如孩子有伤病、过敏或需注意事项，请主动告知教练</span><?php endif; ?></td></tr>
+    </table>
+    <div class="table-wrap" style="margin-top:8px">
+    <table class="grid">
+        <tr><th style="width:130px">发生时间</th><th style="width:70px">程度</th><th>情况与处置</th><th style="width:150px">确认状态</th></tr>
+        <?php if (!$injList): ?>
+            <tr><td colspan="4" style="color:#999;text-align:center">暂无异常记录</td></tr>
+        <?php else: foreach ($injList as $ij):
+            $lm = injury_level_meta((int)$ij['level']); ?>
+            <tr>
+                <td style="white-space:nowrap"><?= xclean(substr((string)$ij['happen_at'], 0, 16)) ?></td>
+                <td><span class="badge <?= xclean($lm[1]) ?>"><?= xclean($lm[0]) ?></span></td>
+                <td><?= nl2br(xclean((string)$ij['detail'])) ?>
+                    <?php if (trim((string)$ij['handle']) !== ''): ?><div style="color:#666;font-size:12px">现场处置：<?= xclean((string)$ij['handle']) ?></div><?php endif; ?></td>
+                <td style="white-space:nowrap"><?php if ((int)$ij['ack_status'] === 1): ?><span class="badge green">已确认</span>
+                        <div style="color:#888;font-size:12px;white-space:normal"><?= xclean((string)$ij['ack_name']) ?> <?= xclean(substr((string)$ij['ack_at'], 0, 16)) ?></div>
+                    <?php else: ?><span class="badge orange">待机构登记确认</span>
+                        <div style="color:#888;font-size:12px;white-space:normal">如有异议请联系教练</div><?php endif; ?></td>
+            </tr>
+        <?php endforeach; endif; ?>
+    </table>
+    </div>
 </div>
 
 <div class="card">

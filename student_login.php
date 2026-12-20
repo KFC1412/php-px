@@ -71,6 +71,7 @@ $msgHtml = $limit['ok']
     <div class="footer">忘记密码请联系教练或管理员重置 · <a href="<?= site_url('parent_login.php') ?>">家长入口 ›</a> · <?= xclean(app_ver_text()) ?></div>
 </div>
 </div>
+<script src="<?= site_url('static/js/protect.js') ?>"></script>
 <script>
 // 前端校验：手机号必须为11位1开头，密码至少6位
 function checkForm() {

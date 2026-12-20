@@ -7,7 +7,7 @@ $today = date('Y-m-d H:i:s');
 
 if ($id > 0) {
     // 详情：访客只能看 visible='all' 且未过期的公告
-    $stmt = $pdo->prepare("SELECT * FROM web_content WHERE id=? AND type='notice' AND status=1 AND visible='all' AND (expire_at='' OR expire_at >= ?)");
+    $stmt = $pdo->prepare("SELECT * FROM web_content WHERE id=? AND type='notice' AND status=1 AND IFNULL(deleted_at,'') = '' AND visible='all' AND (expire_at='' OR expire_at >= ?)");
     $stmt->execute([$id, $today]);
     $n = $stmt->fetch();
     $pageTitle = ($n ? $n['title'] : '公告') . ' - ' . (site_config('site_name') ?: '阳光羽毛球培训中心');
@@ -46,7 +46,7 @@ if ($id > 0) {
 
 // 列表：仅访客可见（all）且未过期
 $pageTitle = '新闻公告 - ' . (site_config('site_name') ?: '阳光羽毛球培训中心');
-$stmt = $pdo->prepare("SELECT id,title,content,created_at,is_top FROM web_content WHERE type='notice' AND status=1 AND visible='all' AND (expire_at='' OR expire_at >= ?) ORDER BY is_top DESC, sort ASC, id DESC");
+$stmt = $pdo->prepare("SELECT id,title,content,created_at,is_top FROM web_content WHERE type='notice' AND status=1 AND IFNULL(deleted_at,'') = '' AND visible='all' AND (expire_at='' OR expire_at >= ?) ORDER BY is_top DESC, sort ASC, id DESC");
 $stmt->execute([$today]);
 $news = $stmt->fetchAll();
 require __DIR__ . '/header.php';

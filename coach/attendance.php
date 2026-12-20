@@ -100,10 +100,29 @@ if ($id > 0) {
 
         <?php if (att_mode_allows_code($sc)): ?>
         <div class="sign-code-box">
-            <div class="sign-code-label">本节课签到码</div>
-            <div class="sign-code-num"><?= xclean(att_code($id)) ?></div>
-            <div class="sign-code-hint">请学员在学员端「扫一扫签到」页输入这 <?= (int)ATT_CODE_LEN ?> 位数字；整节课固定不变，连续输错 <?= (int)ATT_CODE_MAX_TRY ?> 次会锁定 <?= (int)ATT_CODE_LOCK_MIN ?> 分钟。</div>
+            <div class="sign-code-label">本节课签到码 <button type="button" class="btn small gray" style="margin-left:8px;padding:2px 10px" onclick="copySignCode()" id="copyCodeBtn">复制发给学员</button></div>
+            <div class="sign-code-num" id="signCodeNum" title="点击复制"><?= xclean(att_code($id)) ?></div>
+            <div class="sign-code-hint">学员在「扫一扫签到」页输入这 <?= (int)ATT_CODE_LEN ?> 位数字；扫码失败时可点上方按钮复制，用微信发给学员粘贴。整节课固定，连续输错 <?= (int)ATT_CODE_MAX_TRY ?> 次锁定 <?= (int)ATT_CODE_LOCK_MIN ?> 分钟。</div>
         </div>
+        <script>
+        function copySignCode() {
+            var code = document.getElementById('signCodeNum').textContent.trim();
+            var done = function () {
+                var b = document.getElementById('copyCodeBtn');
+                if (b) { b.textContent = '已复制'; setTimeout(function () { b.textContent = '复制发给学员'; }, 1800); }
+            };
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(code).then(done, function () { fallbackCopy(code, done); });
+            } else { fallbackCopy(code, done); }
+        }
+        function fallbackCopy(text, cb) {
+            var ta = document.createElement('textarea');
+            ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+            document.body.appendChild(ta); ta.select();
+            try { document.execCommand('copy'); cb(); } catch (e) { alert('复制失败，请手动记下签到码：' + text); }
+            document.body.removeChild(ta);
+        }
+        </script>
         <?php endif; ?>
 
         <div class="table-wrap"><table class="grid">
@@ -154,7 +173,9 @@ if ($id > 0) {
     var SIGN_URL = <?= json_encode(att_sign_url($id), JSON_UNESCAPED_UNICODE) ?>;
     function showSignQr() {
         qrCode.modal('排课 #<?= (int)$id ?> 签到二维码', SIGN_URL, {
-            tip: '先点下面「放大全屏」把二维码铺满屏幕，学员最容易扫上（码在画面里越大越好扫）。请学员用「扫一扫」在 30cm 以内正对着扫，并把手机屏幕调到最亮（离远了这个码在画面里只有一两百像素，必然扫不出）；实在扫不出，可以把上面的签到方式临时改成「二维码或签到码」，或开启「一键签到」让学员点一下直接签',
+            // 纠错 H(30%)：屏幕反光/摩尔纹/部分遮挡时仍能解出；配合缩短后的令牌，码点更少更好扫。
+            ecl: 'H',
+            tip: '学员打开「扫一扫」对准即可（码已用最高纠错等级）。扫不出时优先用下面的「签到码」让学员手输，或开启「一键签到」；点「放大全屏」可让码铺满屏幕',
             filename: 'sign-<?= (int)$id ?>',
             alt: '签到二维码'
         });

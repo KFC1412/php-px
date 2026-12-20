@@ -219,7 +219,7 @@ $levelFilter  = trim($_GET['level'] ?? '');
 $statusFilter = trim((string)($_GET['status'] ?? ''));
 if (!v_in($statusFilter, ['0', '1', '2'])) { $statusFilter = ''; }
 
-$csql = "SELECT * FROM coach WHERE 1=1";
+$csql = "SELECT * FROM coach WHERE IFNULL(deleted_at,'') = ''";
 $cparams = [];
 if ($kwFilter !== '') { $csql .= " AND (name LIKE ? OR phone LIKE ? OR skill LIKE ?)";
     $cparams[] = '%' . $kwFilter . '%'; $cparams[] = '%' . $kwFilter . '%'; $cparams[] = '%' . $kwFilter . '%'; }

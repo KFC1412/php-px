@@ -56,6 +56,7 @@ $msgHtml = $limit['ok']
     </div>
 </div>
 <?php require __DIR__ . '/footer.php'; ?>
+<script src="<?= site_url('static/js/protect.js') ?>"></script>
 <script>
 function checkLogin() {
     var p = document.getElementById('phone').value.trim();

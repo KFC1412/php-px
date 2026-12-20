@@ -162,25 +162,35 @@ function api_dashboard() {
     $today = date('Y-m-d');
     $month = date('Y-m');
 
-    // 今日排课数
-    $c = $pdo->query("SELECT COUNT(*) FROM schedule WHERE date(start_time)='{$today}' AND status=1")->fetchColumn();
+    // 今日排课数（值一律走占位符，不用字符串拼接）
+    $st = $pdo->prepare("SELECT COUNT(*) FROM schedule WHERE date(start_time)=? AND status=1");
+    $st->execute([$today]);
+    $c = $st->fetchColumn();
 
     // 学员总数
     $sc = $pdo->query("SELECT COUNT(*) FROM student WHERE status=1")->fetchColumn();
 
     // 本月收入（finance 表的时间列是 created_at，不是 pay_time）
-    $inc = $pdo->query("SELECT COALESCE(SUM(amount),0) FROM finance WHERE type='缴费' AND date(created_at) LIKE '{$month}%'")->fetchColumn();
+    $st = $pdo->prepare("SELECT COALESCE(SUM(amount),0) FROM finance WHERE type='缴费' AND date(created_at) LIKE ?");
+    $st->execute([$month . '%']);
+    $inc = $st->fetchColumn();
 
     // 本月支出（退费）
-    $exp = $pdo->query("SELECT COALESCE(SUM(amount),0) FROM finance WHERE type='退费' AND date(created_at) LIKE '{$month}%'")->fetchColumn();
+    $st = $pdo->prepare("SELECT COALESCE(SUM(amount),0) FROM finance WHERE type='退费' AND date(created_at) LIKE ?");
+    $st->execute([$month . '%']);
+    $exp = $st->fetchColumn();
 
     // 今日出勤率
-    $attT = $pdo->query("SELECT COUNT(*) FROM attendance a JOIN schedule s ON a.schedule_id=s.id WHERE date(s.start_time)='{$today}'")->fetchColumn();
-    $attP = $pdo->query("SELECT COUNT(*) FROM attendance a JOIN schedule s ON a.schedule_id=s.id WHERE date(s.start_time)='{$today}' AND a.status=1")->fetchColumn();
+    $st = $pdo->prepare("SELECT COUNT(*) FROM attendance a JOIN schedule s ON a.schedule_id=s.id WHERE date(s.start_time)=?");
+    $st->execute([$today]);
+    $attT = $st->fetchColumn();
+    $st = $pdo->prepare("SELECT COUNT(*) FROM attendance a JOIN schedule s ON a.schedule_id=s.id WHERE date(s.start_time)=? AND a.status=1");
+    $st->execute([$today]);
+    $attP = $st->fetchColumn();
     $rate = $attT > 0 ? round($attP / $attT * 100, 1) : 0;
 
     // 教练数
-    $cc = $pdo->query("SELECT COUNT(*) FROM coach WHERE status=1")->fetchColumn();
+    $cc = $pdo->query("SELECT COUNT(*) FROM coach WHERE status=1 AND IFNULL(deleted_at,'') = ''")->fetchColumn();
 
     // 课时不足预警（剩余≤2）
     $low = $pdo->query("SELECT COUNT(*) FROM student WHERE status=1 AND remain_lesson<=2")->fetchColumn();
@@ -189,7 +199,9 @@ function api_dashboard() {
     $trend = [];
     for ($i = 6; $i >= 0; $i--) {
         $d = date('Y-m-d', strtotime("-{$i} days"));
-        $v = $pdo->query("SELECT COALESCE(SUM(amount),0) FROM finance WHERE type='缴费' AND date(created_at)='{$d}'")->fetchColumn();
+        $st = $pdo->prepare("SELECT COALESCE(SUM(amount),0) FROM finance WHERE type='缴费' AND date(created_at)=?");
+        $st->execute([$d]);
+        $v = $st->fetchColumn();
         $trend[] = ['date' => $d, 'income' => (float)$v];
     }
 

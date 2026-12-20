@@ -1,0 +1,23 @@
+/* 学员端操作手册样式（从 1.html 抽出，2026-12-18） */
+:root { --primary: #2C6EF2; }
+* { box-sizing: border-box; }
+body { font-family: "Microsoft YaHei", sans-serif; color:#222; margin:0; background:#f6f7f9; }
+.page { max-width: 920px; margin: 0 auto; padding: 32px; background:#fff; min-height:100vh; }
+header { display:flex; align-items:center; gap:16px; border-bottom:3px solid var(--primary); padding-bottom:16px; margin-bottom:24px; }
+header h1 { color: var(--primary); font-size:26px; margin:0; }
+.step { display:flex; gap:20px; padding:18px 0; border-bottom:1px solid #eee; }
+.step .num { flex:0 0 40px; height:40px; border-radius:50%; background:var(--primary); color:#fff; font-weight:700; display:flex; align-items:center; justify-content:center; }
+.step .body { flex:1; min-width:0; }
+.step h2 { color:var(--primary); font-size:18px; margin:0 0 6px; }
+.step p.desc { margin:0 0 10px; line-height:1.6; }
+.step img.shot { max-width:100%; border:1px solid #ddd; border-radius:8px; }
+.step .note { margin-top:8px; background:#fff8e1; border-left:4px solid #ffb300; padding:8px 12px; font-size:13px; border-radius:0 4px 4px 0; }
+.meta { color:#888; font-size:12px; margin-top:4px; }
+footer { text-align:center; color:#aaa; font-size:12px; margin-top:28px; }
+.topbar { max-width:920px; margin:0 auto; padding:12px 32px 0; font-size:13px; }
+.topbar a { color:var(--primary); text-decoration:none; }
+.qr-badge { position: fixed; right:20px; bottom:20px; width:118px; background:#fff;
+  border:1px solid #eee; border-radius:10px; padding:10px; box-shadow:0 4px 16px rgba(0,0,0,.12); text-align:center; }
+.qr-badge img { width:98px; height:98px; display:block; margin:0 auto; }
+.qr-badge p { margin:8px 0 0; font-size:12px; color:var(--primary); line-height:1.4; }
+@media print { .qr-badge, .topbar { display:none; } body { background:#fff; } }

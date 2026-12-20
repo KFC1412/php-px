@@ -30,7 +30,7 @@ function cst_range(string $month): array {
  */
 function cst_build(PDO $pdo, string $month): array {
     [$start, $end] = cst_range($month);
-    $coaches = $pdo->query("SELECT id,name,phone,hour_rate,status FROM coach ORDER BY name ASC")->fetchAll();
+    $coaches = $pdo->query("SELECT id,name,phone,hour_rate,status FROM coach WHERE IFNULL(deleted_at,'') = '' ORDER BY name ASC")->fetchAll();
     $counts  = cst_lesson_counts($pdo, $start, $end);
 
     $st = $pdo->prepare("SELECT * FROM coach_settle WHERE month=?");

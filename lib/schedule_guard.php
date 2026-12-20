@@ -93,6 +93,69 @@ function sched_conflicts(PDO $pdo, string $start, string $end, array $coachIds, 
     return $out;
 }
 
+/**
+ * 学员时段冲突（v13 新增）
+ * ------------------------------------------------------------------
+ * 原来只校验教练与场地，漏掉了最要命的一种：同一个学员在同一时段被排了两节课。
+ * 多人班 + 补课场景下很容易撞（补课加入 A 班，而他本来在 B 班有课），
+ * 结果是同一时段扣两次课时，家长发现时已经扣完。
+ *
+ * @return array 明细，每项：student_id / name / schedule_id / start / end
+ */
+function sched_student_conflicts(PDO $pdo, string $start, string $end, array $studentIds, array $excludeIds = []): array {
+    $studentIds = array_values(array_unique(array_filter(array_map('intval', $studentIds), function ($v) { return $v > 0; })));
+    if (!$studentIds) return [];
+    if ($start === '' || $end === '' || $end <= $start) return [];
+
+    $sql = "SELECT id, student_id, student_ids, start_time, end_time FROM schedule
+            WHERE status != 3 AND IFNULL(deleted_at,'') = '' AND start_time < ? AND end_time > ?";
+    $params = [$end, $start];
+    if ($excludeIds) {
+        $ids = array_values(array_map('intval', $excludeIds));
+        $sql .= " AND id NOT IN (" . implode(',', array_fill(0, count($ids), '?')) . ")";
+        foreach ($ids as $x) { $params[] = $x; }
+    }
+    $st = $pdo->prepare($sql);
+    $st->execute($params);
+    $rows = $st->fetchAll();
+    if (!$rows) return [];
+
+    $hit = [];   // [ [studentId, row], ... ]
+    foreach ($rows as $r) {
+        foreach (array_intersect($studentIds, sched_id_list($r, 'student_ids', 'student_id')) as $sid) {
+            $hit[] = [(int)$sid, $r];
+        }
+    }
+    if (!$hit) return [];
+
+    $ids = array_values(array_unique(array_column($hit, 0)));
+    $q = $pdo->prepare("SELECT id, name FROM student WHERE id IN (" . implode(',', array_fill(0, count($ids), '?')) . ")");
+    $q->execute($ids);
+    $names = [];
+    foreach ($q->fetchAll() as $n) { $names[(int)$n['id']] = (string)$n['name']; }
+
+    $out = [];
+    foreach ($hit as [$sid, $r]) {
+        $out[] = [
+            'student_id'  => $sid,
+            'name'        => $names[$sid] ?? ('#' . $sid),
+            'schedule_id' => (int)$r['id'],
+            'start'       => $r['start_time'],
+            'end'         => $r['end_time'],
+        ];
+    }
+    return $out;
+}
+
+/** 学员冲突明细 → 一行中文说明 */
+function sched_student_conflict_text(array $conflicts): string {
+    $parts = [];
+    foreach ($conflicts as $c) {
+        $parts[] = '学员「' . $c['name'] . '」与排课#' . $c['schedule_id'] . '（' . $c['start'] . ' ~ ' . $c['end'] . '）时间重叠';
+    }
+    return implode('；', array_values(array_unique($parts)));
+}
+
 /** 冲突明细 → 一行中文说明（用于提示与日志） */
 function sched_conflict_text(array $conflicts): string {
     $parts = [];

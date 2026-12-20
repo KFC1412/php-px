@@ -89,6 +89,7 @@ foreach ($list as $s) {
     <div class="btnbar">
         <a href="<?= site_url('student/scan.php') ?>" class="btn small">扫一扫签到</a>
         <button type="button" class="small gray" onclick="qrPage(<?= htmlspecialchars(json_encode('我的课表', JSON_UNESCAPED_UNICODE), ENT_QUOTES, 'UTF-8') ?>, <?= htmlspecialchars(json_encode($qrUrl, JSON_UNESCAPED_UNICODE), ENT_QUOTES, 'UTF-8') ?>)">手机打开本页（二维码）</button>
+        <a href="<?= site_url('student/ics.php') ?>" class="btn small gray" title="下载 .ics 文件，用手机/电脑日历打开即可订阅我的上课时间">导出到日历（.ics）</a>
     </div>
     <!-- 筛选条 -->
     <form method="get" style="margin-bottom:8px;">
@@ -322,7 +323,7 @@ function checkLeave() {
     return true;
 }
 </script>
-<!-- 二维码：前端本地生成（static/js/qrcode.js），不请求任何在线接口 -->
+<!-- 二维码：前端本地生成（static/js/qr-pack.js，合并包），不请求任何在线接口 -->
 <script src="<?= site_url('static/js/qr-pack.js') ?>"></script>
 <script>
 function qrPage(title, url) {

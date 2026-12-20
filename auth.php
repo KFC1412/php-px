@@ -140,8 +140,36 @@ function admin_page_perm(string $script): string {
         'coach_settle.php' => 'finance', 'coach_settle_do.php' => 'finance', 'coach_settle_lib.php' => 'finance',
         'coach_agreement.php' => 'contract', 'coach_agreement_do.php' => 'contract', 'coach_agreement_view.php' => 'contract',
         'index.php' => 'dashboard',
+        'scan_diag.php' => 'ops',
+        // v14 新增独立功能：统一登记权限
+        'search.php' => 'dashboard', 'inbox.php' => 'ops', 'calendar.php' => 'schedule',
+        'export_hub.php' => 'report', 'timeline.php' => 'db',
+        'health_check.php' => 'db', 'student_import.php' => 'people',
+        'host_check.php' => 'system',
+        // v15 新增：班级编排（归排课权限口径）
+        'classes.php' => 'schedule', 'classes_do.php' => 'schedule',
+        // v11 新增模块：必须显式登记权限，否则会「登录即可访问」形成越权
+        'recycle.php' => 'db', 'recycle_do.php' => 'db',
+        'refund.php' => 'finance', 'refund_do.php' => 'finance',
+        'review.php' => 'people', 'review_do.php' => 'people', 'my_eval_do.php' => 'people',
+        'supervise.php' => 'finance', 'supervise_do.php' => 'finance',
+        'export.php' => 'report',
+        'debug_lib.php' => 'db',
+        // v13 新增模块：同样必须显式登记，否则会被下面的 @deny 兜底拦成 403
+        'makeup.php' => 'leave', 'makeup_do.php' => 'leave',            // 学员自助补课（审批权归请假/排课口径）
+        'injury.php' => 'people', 'injury_do.php' => 'people',          // 上课异常记录（属学员档案）
+        'student_file.php' => 'people', 'student_file_do.php' => 'people', 'student_file_get.php' => 'people', // 材料归档
+        'coach_avail.php' => 'schedule', 'coach_avail_do.php' => 'schedule', // 教练可排时段
+        'schedule_shift.php' => 'schedule', 'schedule_shift_do.php' => 'schedule', // 批量顺延
+        // v14 新增：支出登记 / 月结锁定（财务口径，归 finance 权限）
+        'expense.php' => 'finance', 'expense_do.php' => 'finance',
+        'month_close.php' => 'finance', 'month_close_do.php' => 'finance',
+        'print_log.php' => 'finance',
     ];
     if (isset($exact[$b])) return $exact[$b];
+    // 显式公开页：登录后即可访问（无独立权限项）
+    $public = ['print.php', 'login.php', 'logout.php'];
+    if (in_array($b, $public, true)) return '@public';
     // 前缀匹配表
     $map = [
         'people'     => 'people', 'student' => 'people', 'coach' => 'people',
@@ -159,7 +187,8 @@ function admin_page_perm(string $script): string {
     foreach ($map as $prefix => $perm) {
         if (strpos($b, $prefix) === 0) return $perm;
     }
-    return '';   // 未映射：login/logout/公共库等，放行
+    // 未显式登记的主页面一律拒绝：新增页面必须先在上面登记权限，杜绝「登录即可访问」的越权
+    return '@deny';
 }
 /** 自动守卫：在 require_admin_login 成功后对当前脚本做权限校验（内联 403，避免递归） */
 function admin_auto_guard(): void {
@@ -167,7 +196,9 @@ function admin_auto_guard(): void {
     if ($done) return;
     $done = true;
     $perm = admin_page_perm($_SERVER['SCRIPT_NAME'] ?? '');
-    if ($perm === '' || admin_can($perm)) return;
+    if ($perm === '@public') return;                    // 显式公开页
+    if ($perm !== '@deny' && admin_can($perm)) return;  // 已授权
+    // @deny = 未登记权限的主页面：拒绝并提示管理员补登记
     http_response_code(403);
     if (!headers_sent()) header('Content-Type: text/html; charset=utf-8');
     echo '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>无权限</title></head>' .
@@ -207,6 +238,10 @@ function current_admin(): array {
 // 管理员登录成功调用：session_regenerate_id 防会话固定
 function admin_login_ok(array $user) {
     session_regenerate_id(true);       // 重新生成session id，丢弃旧session
+    // CSRF token 随登录轮换：防会话固定（攻击者预先埋下的 token 在登录后失效）。
+    // ⚠️ 只在登录时轮换，不在每次敏感操作后轮换 —— 后者会让同时打开的多个标签页
+    //    互相把对方的 token 弄失效（本项目曾因会话锁问题修过多标签页场景）。
+    unset($_SESSION['csrf_token'], $GLOBALS['__csrf_token']);
     $_SESSION['admin_id']         = $user['id'];
     $_SESSION['admin_username']   = $user['username'];
     $_SESSION['admin_realname']   = $user['realname'];
@@ -253,19 +288,24 @@ function is_student_logged_in(): bool {
         unset($_SESSION['student_id'], $_SESSION['student_name']);
         return false;
     }
-    // 停用即时生效：会话里的身份还要在库里活着
-    if (!auth_account_alive('student', (int)$_SESSION['student_id'])) {
+    // 存活判定 + 取完整学员行合并为一次主键查询：
+    // 旧实现先 auth_account_alive() 查 status、再查完整行，同一请求查两次学员表。
+    // 现在用这一条 SELECT * 同时完成两件事：查不到 / 停用 / 软删都立即失效会话。
+    // 完整行还保证 remain_lesson / level 等业务字段可用（makeup.php 曾因缺字段显示课时 0）。
+    $row = null;
+    try {
+        $st = db()->prepare('SELECT * FROM student WHERE id=? AND status=1 AND IFNULL(deleted_at,"")=""');
+        $st->execute([(int)$_SESSION['student_id']]);
+        $row = $st->fetch(PDO::FETCH_ASSOC);
+    } catch (Throwable $e) { $row = null; }
+    if (!$row) {
         unset($_SESSION['student_id'], $_SESSION['student_name'], $_SESSION['student_phone'], $_SESSION['student_last_active']);
         return false;
     }
     if (empty($_SESSION['student_last_active']) || time() - (int)$_SESSION['student_last_active'] >= 60) {
         $_SESSION['student_last_active'] = time();
     }
-    $GLOBALS['__auth_student'] = [
-        'id'    => (int)$_SESSION['student_id'],
-        'name'  => (string)($_SESSION['student_name'] ?? ''),
-        'phone' => (string)($_SESSION['student_phone'] ?? ''),
-    ];
+    $GLOBALS['__auth_student'] = $row;
     return true;
 }
 
@@ -381,6 +421,27 @@ function parent_login_ok(array $stu, string $guardianName) {
     $_SESSION['parent_student_name'] = (string)$stu['name'];
     $_SESSION['parent_name']         = $guardianName;
     $_SESSION['parent_last_active']  = time();
+}
+
+/**
+ * 家长名下的全部孩子（v13 多孩切换）
+ * ------------------------------------------------------------------
+ * 口径：同一「监护人手机」下、状态正常的学员，全部可切换。
+ * 为什么这么定：孩子的 student.phone 是唯一的，一个家长不可能用同一个号码登记两个孩子，
+ * 所以只能按 guardian_phone 归集；登录时仍要求知道其中一个孩子的手机号，
+ * 不知道号码的人拿不到列表（等于二次凭据），不会因为猜中一个号码就看到别人家孩子。
+ * @return array<int,array{id:int,name:string}>
+ */
+function parent_kids(PDO $pdo, int $studentId): array {
+    $st = $pdo->prepare("SELECT guardian_phone FROM student WHERE id=?");
+    $st->execute([$studentId]);
+    $gp = (string)($st->fetchColumn() ?: '');
+    if (trim($gp) === '') return [];
+    $q = $pdo->prepare("SELECT id, name FROM student
+                        WHERE guardian_phone=? AND status=1
+                        ORDER BY id ASC");
+    $q->execute([$gp]);
+    return $q->fetchAll(PDO::FETCH_ASSOC) ?: [];
 }
 
 function parent_logout() {
@@ -548,7 +609,13 @@ function notice_to_student(int $studentId, string $title, string $content, bool 
 // 管理员操作、以及学员/教练端触发的关键动作统一调用此函数
 // 注意：operation_log.admin_id 有外键 REFERENCES users(id)，非管理员上下文（学员/教练端）
 //       必须写 NULL，不能写 0 —— 否则外键约束失败会抛 PDOException（表现为整站 500）。
-function log_operation(string $operateType, string $content) {
+//
+// v11 扩展（可选参数，老调用点完全不受影响）：
+//   $target  对象标识，如 'contract:12'，用于按对象翻查「这份合同被改过几次」
+//   $before  修改前的关键字段（数组或 JSON 字符串），只放**会被审的字段**，不要把整行塞进来
+//   $after   修改后的同名字段
+// 只记「改成了什么」才有追责价值：光有「修改了合同」这句话，回查时仍然要人肉比对。
+function log_operation(string $operateType, string $content, string $target = '', $before = null, $after = null) {
     $pdo = db();
     $admin = current_admin();
     $aid = isset($admin['id']) && (int)$admin['id'] > 0 ? (int)$admin['id'] : null;
@@ -559,8 +626,17 @@ function log_operation(string $operateType, string $content) {
         elseif (function_exists('current_coach') && current_coach()) $role = '教练:' . current_coach()['name'];
         $content = '[来源 ' . $role . '] ' . $content;
     }
-    $stmt = $pdo->prepare("INSERT INTO operation_log(admin_id,operate_type,content,created_at) VALUES(?,?,?,?)");
-    $stmt->execute([$aid, $operateType, $content, date('Y-m-d H:i:s')]);
+    $enc = function ($v) {
+        if ($v === null) return '';
+        if (is_string($v)) return mb_substr($v, 0, 4000);
+        $j = json_encode($v, JSON_UNESCAPED_UNICODE);
+        return $j === false ? '' : mb_substr($j, 0, 4000);
+    };
+    $ip = '';
+    try { $ip = (string)($_SERVER['REMOTE_ADDR'] ?? ''); } catch (Throwable $e) { }
+    $stmt = $pdo->prepare("INSERT INTO operation_log(admin_id,operate_type,content,created_at,before_json,after_json,target,ip)
+                           VALUES(?,?,?,?,?,?,?,?)");
+    $stmt->execute([$aid, $operateType, $content, date('Y-m-d H:i:s'), $enc($before), $enc($after), $target, $ip]);
 }
 
 // ============ CSRF token 校验（AJAX接口统一调用） ============

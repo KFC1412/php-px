@@ -57,6 +57,19 @@ if ($act === 'view' && (int)($_GET['id'] ?? 0) > 0) {
 
     $stMap = [0=>'待上课',1=>'已上完',2=>'请假待审',3=>'已取消',4=>'上课中'];
     $stCls = [0=>'orange',1=>'green',2=>'blue',3=>'gray',4=>'red'];
+
+    // v13：健康告知里要显示「异常记录」与「归档材料」的条数，让人知道点进去有什么
+    $injuryCnt = 0; $injuryPend = 0; $fileCnt = 0;
+    try {
+        $q = $pdo->prepare("SELECT COUNT(*), SUM(CASE WHEN ack_status=0 THEN 1 ELSE 0 END) FROM injury_log WHERE student_id=?");
+        $q->execute([$sid]);
+        [$injuryCnt, $injuryPend] = array_map('intval', $q->fetch(PDO::FETCH_NUM));
+    } catch (PDOException $e) { }
+    try {
+        $q = $pdo->prepare("SELECT COUNT(*) FROM student_file WHERE student_id=? AND IFNULL(deleted_at,'')=''");
+        $q->execute([$sid]);
+        $fileCnt = (int)$q->fetchColumn();
+    } catch (PDOException $e) { }
     ?>
     <div class="card">
         <h2>学员档案：<?= xclean($stu['name']) ?>（<?= xclean($stu['phone']) ?>）</h2>
@@ -80,6 +93,11 @@ if ($act === 'view' && (int)($_GET['id'] ?? 0) > 0) {
                 <th>账号状态</th><td><?= $stu['status']==1?'<span class="badge green">启用</span>':'<span class="badge red">禁用</span>' ?></td></tr>
             <tr><th>注册时间</th><td><?= xclean($stu['created_at']) ?></td>
                 <th>更新时间</th><td><?= xclean($stu['updated_at']) ?></td></tr>
+            <tr><th>来源渠道</th><td colspan="3">
+                    <?php if (trim((string)($stu['source'] ?? '')) !== ''): ?><?= xclean((string)$stu['source']) ?>
+                    <?php else: ?><span style="color:#999">未登记</span><?php endif; ?>
+                    <a href="<?= site_url('admin/student.php?act=edit&id=' . $sid) ?>" style="font-size:12px;margin-left:8px">编辑 ›</a>
+                </td></tr>
             <tr><th>电子邮箱</th><td colspan="3">
                     <?php if (trim((string)$stu['email']) !== ''): ?><?= xclean($stu['email']) ?>
                         <span class="badge <?= mail_notify_on() ? 'green' : 'gray' ?>" title="后台「安全设置 → 发信通道」里的通知邮件开关"><?= mail_notify_on() ? '会收到通知邮件' : '通知邮件已关闭' ?></span>
@@ -88,6 +106,46 @@ if ($act === 'view' && (int)($_GET['id'] ?? 0) > 0) {
                 </td></tr>
             <tr><th>剩余课时</th><td class="<?= (int)$stu['remain_lesson']<=5?'hl-red':'hl-green' ?>" style="font-size:18px;font-weight:bold"><?= (int)$stu['remain_lesson'] ?> <?= (int)$stu['remain_lesson']<=5?'<span style="font-size:12px;color:#c62828">[课时预警]</span>':'' ?></td>
                 <th></th><td></td></tr>
+            <?php
+            // 健康告知（v13）：运动培训必须知道孩子有没有哮喘、心脏病、过敏，
+            // 出事时"我们不知道他有这个病"是最无力的一句话。
+            $hNote = trim((string)($stu['health_note'] ?? ''));
+            $hAck  = trim((string)($stu['health_ack_at'] ?? ''));
+            ?>
+            <tr>
+                <th>健康告知</th>
+                <td colspan="3">
+                    <?php if ($hNote !== ''): ?>
+                        <span style="color:#c62828"><?= nl2br(xclean($hNote)) ?></span>
+                    <?php else: ?>
+                        <span style="color:#999">未填写（无既往病史/过敏/不宜剧烈运动情况）</span>
+                    <?php endif; ?>
+                    <?php if ($hAck !== ''): ?>
+                        <span class="badge green">监护人已确认 <?= xclean(mb_substr($hAck, 0, 10)) ?></span>
+                        <?php if (trim((string)($stu['health_ack_by'] ?? '')) !== ''): ?>
+                            <span style="font-size:12px;color:#888">确认人：<?= xclean((string)$stu['health_ack_by']) ?></span>
+                        <?php endif; ?>
+                    <?php else: ?>
+                        <span class="badge orange">尚未获得监护人确认</span>
+                    <?php endif; ?>
+                    <?php
+                    // v14：教练已阅读/确认健康告知（教练端「我的学员」点确认后回写）
+                    $hcAt = trim((string)($stu['health_coach_at'] ?? ''));
+                    $hcBy = trim((string)($stu['health_coach_by'] ?? ''));
+                    if ($hcAt !== ''): ?>
+                        <span class="badge green">教练已确认 <?= xclean(mb_substr($hcAt, 0, 16)) ?><?= $hcBy !== '' ? '（' . xclean($hcBy) . '）' : '' ?></span>
+                    <?php elseif ($hNote !== ''): ?>
+                        <span class="badge gray">教练尚未确认阅读</span>
+                    <?php endif; ?>
+                    <a href="<?= site_url('admin/student.php?act=edit&id=' . $sid) ?>" style="font-size:12px;margin-left:8px">编辑 ›</a>
+                    <?php if ((int)$injuryCnt > 0): ?>
+                        <a href="<?= site_url('admin/injury.php?student_id=' . $sid) ?>" style="font-size:12px;margin-left:8px;color:#c62828">异常记录 <?= (int)$injuryCnt ?> 条（待确认 <?= (int)$injuryPend ?>）›</a>
+                    <?php endif; ?>
+                    <?php if ($fileCnt > 0): ?>
+                        <a href="<?= site_url('admin/student_file.php?student_id=' . $sid) ?>" style="font-size:12px;margin-left:8px">归档材料 <?= $fileCnt ?> 份 ›</a>
+                    <?php endif; ?>
+                </td>
+            </tr>
         </table>
         <div class="btnbar" style="border-top:1px solid #eee;padding-top:8px;margin-top:8px">
             <span style="color:#666;font-size:12px;margin-right:8px">账号操作：</span>
@@ -107,6 +165,12 @@ if ($act === 'view' && (int)($_GET['id'] ?? 0) > 0) {
             <a href="<?= site_url('admin/lesson_log.php?student_id=' . $sid) ?>" title="查看该学员的课时流水" class="btn small gray">课时流水</a>
             <a href="<?= site_url('admin/finance.php?month=' . date('Y-m')) ?>" title="查看本月财务（可在该页按学员核对）" class="btn small gray">财务明细</a>
             <a href="<?= site_url('admin/leave.php?student_id=' . $sid) ?>" title="查看该学员的请假申请" class="btn small gray">请假审核</a>
+            <a href="<?= site_url('admin/student_eval.php?student_id=' . $sid) ?>" title="体测与技术等级档案" class="btn small">成长档案</a>
+            <a href="<?= site_url('admin/injury.php?student_id=' . $sid) ?>" title="上课伤病/异常记录与家长确认" class="btn small gray">异常记录</a>
+            <a href="<?= site_url('admin/student_file.php?student_id=' . $sid) ?>" title="体检表/保险单/免责声明等材料归档" class="btn small gray">材料归档</a>
+            <a href="<?= site_url('admin/review.php?coach_id=0') ?>" title="课后点评（可在列表按学员核对）" class="btn small gray">课后点评</a>
+            <a href="<?= site_url('admin/print.php?type=cert&id=' . $sid) ?>" target="_blank" title="生成结业证明（可打印/另存 PDF）" class="btn small gray">结业证明</a>
+            <a href="<?= site_url('admin/print.php?type=report&id=' . $sid) ?>" target="_blank" title="生成学期成长报告：课时+出勤+点评+成长档案一页汇总（可打印/另存 PDF）" class="btn small gray">成长报告</a>
             <a href="<?= site_url('admin/student.php') ?>" class="btn small gray" style="float:right">返回列表</a>
         </div>
     </div>
@@ -116,6 +180,7 @@ if ($act === 'view' && (int)($_GET['id'] ?? 0) > 0) {
         <div class="msg info">课时只能通过流水记录变动，此入口用于管理员手工补录/修正课时（如活动赠送、录入更正）。提交后剩余课时由课时流水自动重算。</div>
         <form action="<?= site_url('admin/student_do.php?act=adjust_lesson') ?>" method="post" onsubmit="return checkAdjust()">
             <?= csrf_field() ?>
+            <input type="hidden" name="form_nonce" value="<?= form_nonce_issue('student:adjust') ?>">
             <input type="hidden" name="id" value="<?= $sid ?>">
             <div class="form-row">
                 <label>变动课时</label>
@@ -228,6 +293,7 @@ if ($act === 'edit' && (int)($_GET['id'] ?? 0) > 0) {
 <?= msg_html('admin.student.edit') ?>
         <form action="<?= site_url('admin/student_do.php?act=edit') ?>" method="post" onsubmit="return checkEdit()">
             <?= csrf_field() ?>
+            <input type="hidden" name="form_nonce" value="<?= form_nonce_issue('student:edit') ?>">
             <input type="hidden" name="id" value="<?= (int)$stu['id'] ?>">
             <div class="form-row">
                 <label>姓名</label>
@@ -238,8 +304,32 @@ if ($act === 'edit' && (int)($_GET['id'] ?? 0) > 0) {
                 <div class="ctrl"><input type="tel" name="phone" id="phone" value="<?= xclean($stu['phone']) ?>" maxlength="11" required placeholder="11位手机号"></div>
             </div>
 <?= email_field_html($stu) ?>
+<?= source_select_html($stu) ?>
 <?= profile_fields_html($stu) ?>
 <?= guardian_fields_html($stu) ?>
+            <?php
+            // 健康告知（v13）：填了内容就必须有人确认 —— 这是运动培训里最实在的一道保护
+            $hNoteE = (string)($stu['health_note'] ?? '');
+            $hAckE  = (string)($stu['health_ack_at'] ?? '');
+            $hByE   = (string)($stu['health_ack_by'] ?? '');
+            ?>
+            <div class="form-row">
+                <label>健康告知</label>
+                <div class="ctrl">
+                    <textarea name="health_note" maxlength="500" placeholder="既往病史、过敏、哮喘、心脏病、近期骨折或医生建议不宜剧烈运动等；无则留空"><?= xclean($hNoteE) ?></textarea>
+                    <div style="margin-top:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                        <input type="text" name="health_ack_by" value="<?= xclean($hByE) ?>" maxlength="30" placeholder="监护人姓名（确认人）" style="width:160px">
+                        <label style="display:inline-flex;align-items:center;gap:4px;font-size:13px">
+                            <input type="checkbox" name="health_ack" value="1" <?= $hAckE !== '' ? 'checked' : '' ?>>
+                            监护人已确认以上健康信息
+                        </label>
+                        <?php if ($hAckE !== ''): ?><span class="badge green">确认于 <?= xclean(mb_substr($hAckE, 0, 16)) ?></span><?php endif; ?>
+                    </div>
+                    <div style="color:#999;font-size:12px;margin-top:4px">
+                        填写内容会显示在学员档案与教练端「我的学员」中，教练上课前能看到。取消勾选会清除确认时间（内容保留）。
+                    </div>
+                </div>
+            </div>
             <div class="form-row">
                 <label>账号状态</label>
                 <div class="ctrl"><select name="status">
@@ -270,21 +360,37 @@ if ($act === 'edit' && (int)($_GET['id'] ?? 0) > 0) {
 
 // 开通学员账号表单
 if ($act === 'add') {
+    // 从体验课成交过来的：带上预约ID，姓名手机预填（成交建学员是同一条线，不让人重敲一遍）
+    $fromTrial = v_get_int('trial');
+    $preName = $prePhone = '';
+    if ($fromTrial > 0) {
+        $st = $pdo->prepare("SELECT name, phone FROM trial_book WHERE id=?");
+        $st->execute([$fromTrial]);
+        $tb = $st->fetch(PDO::FETCH_ASSOC) ?: [];
+        $preName  = (string)($tb['name'] ?? '');
+        $prePhone = (string)($tb['phone'] ?? '');
+    }
     ?>
     <div class="card">
         <h2>开通学员账号</h2>
 <?= msg_html('admin.student.add') ?>
-        <form action="<?= site_url('admin/student_do.php') ?>" method="post" onsubmit="return checkStu()">
+        <?php if ($fromTrial > 0): ?>
+        <div class="msg info">正在为<b>体验课预约 #<?= $fromTrial ?></b> 登记学员。保存后会<mark class="key">自动回写成交状态</mark>并直接跳到「发起合同」，一条线走完。</div>
+        <?php endif; ?>
+        <form action="<?= site_url('admin/student_do.php') ?>" method="post" onsubmit="return checkStu()" data-draft="student_add">
             <?= csrf_field() ?>
+            <input type="hidden" name="form_nonce" value="<?= form_nonce_issue('student:add') ?>">
+            <input type="hidden" name="trial_id" value="<?= (int)$fromTrial ?>">
             <div class="form-row">
                 <label>姓名</label>
-                <div class="ctrl"><input type="text" name="name" id="name" maxlength="20" required></div>
+                <div class="ctrl"><input type="text" name="name" id="name" maxlength="20" value="<?= xclean($preName) ?>" required></div>
             </div>
             <div class="form-row">
                 <label>手机号</label>
-                <div class="ctrl"><input type="tel" name="phone" id="phone" maxlength="11" required placeholder="11位手机号"></div>
+                <div class="ctrl"><input type="tel" name="phone" id="phone" maxlength="11" value="<?= xclean($prePhone) ?>" required placeholder="11位手机号"></div>
             </div>
 <?= email_field_html([]) ?>
+<?= source_select_html([]) ?>
             <div class="form-row">
                 <label>初始密码</label>
                 <div class="ctrl"><input type="text" name="password" id="password" maxlength="20" value="123456" required>
@@ -292,6 +398,16 @@ if ($act === 'add') {
             </div>
 <?= profile_fields_html([]) ?>
 <?= guardian_fields_html([]) ?>
+            <div class="form-row">
+                <label>健康告知</label>
+                <div class="ctrl">
+                    <textarea name="health_note" maxlength="500" placeholder="既往病史、过敏、哮喘、心脏病、近期骨折或医生建议不宜剧烈运动等；无则留空"></textarea>
+                    <div style="margin-top:6px">
+                        <input type="text" name="health_ack_by" maxlength="30" placeholder="监护人姓名（确认人）" style="width:160px">
+                        <label style="font-size:13px"><input type="checkbox" name="health_ack" value="1"> 监护人已确认健康信息</label>
+                    </div>
+                </div>
+            </div>
             <div class="form-row">
                 <label></label>
                 <div class="ctrl"><button type="submit">开通</button>
@@ -326,6 +442,9 @@ if (!preg_match('/^\d{4}-\d{2}$/', $monthFilter)) { $monthFilter = ''; }
 $genderFilter = trim((string)($_GET['gender'] ?? ''));
 if (!v_in($genderFilter, ['0', '1', '2'])) { $genderFilter = ''; }
 $levelFilter = trim($_GET['level'] ?? '');
+// v14：来源渠道筛选（经营报表「学员来源渠道」点进来即带此参数；值为「未登记」表示 source 为空）
+$sourceFilter = trim((string)($_GET['source'] ?? ''));
+if ($sourceFilter !== '' && $sourceFilter !== '未登记' && !in_array($sourceFilter, stu_sources(), true)) $sourceFilter = '';
 
 $sql = "SELECT * FROM student WHERE 1=1";
 $params = [];
@@ -336,6 +455,8 @@ if ($lowFilter === '1') { $sql .= " AND remain_lesson<=5"; }
 if ($monthFilter !== '') { $sql .= " AND strftime('%Y-%m', created_at)=?"; $params[] = $monthFilter; }
 if ($genderFilter !== '') { $sql .= " AND gender=?"; $params[] = (int)$genderFilter; }
 if ($levelFilter !== '') { $sql .= " AND level LIKE ?"; $params[] = '%' . $levelFilter . '%'; }
+if ($sourceFilter === '未登记') { $sql .= " AND IFNULL(source,'')=''"; }
+elseif ($sourceFilter !== '') { $sql .= " AND source=?"; $params[] = $sourceFilter; }
 // 分页：先按同一套 WHERE 数总数，再取当页（学员多了以后全量 fetchAll 会明显拖慢首屏）
 $countSql = preg_replace('/^SELECT \* FROM student/', 'SELECT COUNT(*) FROM student', $sql);
 $cnt = $pdo->prepare($countSql);
@@ -353,6 +474,7 @@ if ($lowFilter === '1')  { $stuTips[] = '仅课时预警(≤5)'; }
 if ($statusFilter === '1' || $statusFilter === '0') { $stuTips[] = '状态 ' . ($statusFilter === '1' ? '启用' : '禁用'); }
 if ($genderFilter !== '') { $stuTips[] = '性别 ' . gender_text((int)$genderFilter); }
 if ($levelFilter !== '')  { $stuTips[] = '级别 ' . $levelFilter; }
+if ($sourceFilter !== '') { $stuTips[] = '来源 ' . $sourceFilter; }
 $stuHasFilter = (bool)$stuTips;
 
 // 联动：列表里的「性别 / 级别」点一下就按该值筛选（再点一次取消），并保留当前其它筛选条件
@@ -372,6 +494,7 @@ $stuFilterUrl = function (array $over) use ($stuQ): string {
     <h2>学员管理</h2>
 <?= msg_html('admin.student.list') ?>
     <div class="btnbar"><a href="<?= site_url('admin/student.php?act=add') ?>" class="btn">开通学员账号</a>
+        <a href="<?= site_url('admin/student_import.php') ?>" class="btn gray">批量导入（CSV）</a>
         <a href="<?= site_url('admin/export.php?type=student') ?>" class="btn gray small">导出学员名册 CSV</a>
     <a href="<?= site_url('admin/student_do.php?act=export&' . http_build_query($_GET) . '&csrf_token=' . csrf_token()) ?>" class="btn gray">导出CSV</a>
     </div>
@@ -385,6 +508,13 @@ $stuFilterUrl = function (array $over) use ($stuQ): string {
         <input type="text" name="name" placeholder="姓名" value="<?= xclean($nameFilter) ?>" style="width:auto;display:inline-block">
         <input type="text" name="phone" placeholder="手机号" value="<?= xclean($phoneFilter) ?>" style="width:auto;display:inline-block">
         <input type="text" name="level" placeholder="级别" value="<?= xclean($levelFilter) ?>" style="width:auto;display:inline-block">
+        <select name="source" style="width:auto;display:inline-block">
+            <option value="">全部来源</option>
+            <option value="未登记" <?= $sourceFilter === '未登记' ? 'selected' : '' ?>>未登记</option>
+            <?php foreach (stu_sources() as $srcOpt): ?>
+                <option value="<?= xclean($srcOpt) ?>" <?= $sourceFilter === $srcOpt ? 'selected' : '' ?>><?= xclean($srcOpt) ?></option>
+            <?php endforeach; ?>
+        </select>
         <input type="month" name="created_month" value="<?= xclean($monthFilter) ?>" title="按注册月份筛选" style="width:auto;display:inline-block">
         <select name="gender" style="width:auto;display:inline-block">
             <option value="">全部性别</option>
@@ -402,6 +532,7 @@ $stuFilterUrl = function (array $over) use ($stuQ): string {
     </form>
     <form action="<?= site_url('admin/student_do.php?act=batch') ?>" method="post" onsubmit="return confirmBatch(this)">
         <?= csrf_field() ?>
+        <input type="hidden" name="form_nonce" value="<?= form_nonce_issue('student:batch') ?>">
         <div class="table-wrap"><table class="grid">
             <tr>
                 <th style="width:30px"><input type="checkbox" onclick="toggleAll(this)"></th>

@@ -23,10 +23,7 @@ if ($kw !== '') {
     $args[]  = '%' . $kw . '%';
     $args[]  = '%' . $kw . '%';
 }
-$sql = "SELECT c.*, s.name AS student_name, s.phone AS student_phone,
-               (SELECT COALESCE(SUM(CASE WHEN f.type='缴费' THEN f.amount ELSE 0 END),0)
-                     - COALESCE(SUM(CASE WHEN f.type='退费' THEN f.amount ELSE 0 END),0)
-                  FROM finance f WHERE f.contract_id = c.id) AS paid_net
+$sql = "SELECT c.*, s.name AS student_name, s.phone AS student_phone
           FROM contract c LEFT JOIN student s ON s.id = c.student_id";
 if ($where) $sql .= ' WHERE ' . implode(' AND ', $where);
 $countSql = "SELECT COUNT(*) FROM contract c LEFT JOIN student s ON s.id = c.student_id";
@@ -39,6 +36,32 @@ $sql .= ' ORDER BY c.id DESC LIMIT ' . (int)$listPer . ' OFFSET ' . (int)$listOf
 $stmt = $pdo->prepare($sql);
 $stmt->execute($args);
 $list = $stmt->fetchAll();
+
+// 已收/已退批量聚合：替代原「每行两个 finance 标量子查询」（N+1）。
+// 一页 20 行要查 40 次；改为拿本页 contract_id 一次 GROUP BY，再内存拼装成
+// 原来的 paid_net / paid_pay 两个键 —— 下游模板（约 110 行处）零改动。
+$paidNet = [];
+$paidPay = [];
+if ($list) {
+    $ids = array_map(fn($r) => (int)$r['id'], $list);
+    $ph  = implode(',', array_fill(0, count($ids), '?'));
+    $st2 = $pdo->prepare("SELECT contract_id,
+                 COALESCE(SUM(CASE WHEN type='缴费' THEN amount ELSE 0 END),0) AS pay,
+                 COALESCE(SUM(CASE WHEN type='退费' THEN amount ELSE 0 END),0) AS ref
+            FROM finance WHERE contract_id IN ($ph) GROUP BY contract_id");
+    $st2->execute($ids);
+    foreach ($st2->fetchAll() as $fr) {
+        $cid = (int)$fr['contract_id'];
+        $paidNet[$cid] = (float)$fr['pay'] - (float)$fr['ref'];   // 已收净额（展示用）
+        $paidPay[$cid] = (float)$fr['pay'];                       // 缴费合计（待收计算口径）
+    }
+    foreach ($list as &$row) {                                     // 注入同名键，未匹配到流水的合同补 0
+        $cid = (int)$row['id'];
+        $row['paid_net'] = $paidNet[$cid] ?? 0.0;
+        $row['paid_pay'] = $paidPay[$cid] ?? 0.0;
+    }
+    unset($row);
+}
 
 // 各状态数量（顶部统计）
 $counts = [0 => 0, 1 => 0, 2 => 0, 3 => 0];
@@ -104,9 +127,10 @@ require __DIR__ . '/header.php';
                     <?php if ((int)($c['is_minor'] ?? 0) === 1): ?><span class="badge orange">未成年</span><?php endif; ?></td>
                 <td><?= $c['amount'] > 0 ? '¥' . number_format((float)$c['amount'], 2) : '—' ?> / <?= (int)$c['total_lesson'] ?>课时</td>
                 <td><?php
-                    // 收款进度：实收净额（缴费−退费）对合同金额，一眼看出哪份合同还没收到钱
+                    // 收款进度：欠款判定用缴费合计（退费不回补待收），「已收」展示实收净额（真实到手）
                     $paidNet = (float)($c['paid_net'] ?? 0);
-                    $paySt = contract_pay_state($c, ['net' => $paidNet]);
+                    $paidPay = (float)($c['paid_pay'] ?? $paidNet);
+                    $paySt = contract_pay_state($c, ['pay' => $paidPay, 'net' => $paidNet]);
                     echo '<span class="badge ' . $paySt['cls'] . '">' . $paySt['text'] . '</span>';
                     if ($paidNet > 0.009) echo '<br><span style="color:#666;font-size:12px">已收 ¥' . number_format($paidNet, 0) . '</span>';
                 ?></td>

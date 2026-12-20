@@ -62,7 +62,7 @@ if ($act === 'add' || $act === 'edit') {
     <?php require __DIR__ . '/footer.php'; exit;
 }
 
-$courses = $pdo->query("SELECT * FROM course ORDER BY id ASC")->fetchAll();
+$courses = $pdo->query("SELECT * FROM course WHERE IFNULL(deleted_at,'') = '' ORDER BY id ASC")->fetchAll();
 ?>
 <div class="card">
     <h2>课程管理</h2>

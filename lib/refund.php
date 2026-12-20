@@ -21,6 +21,34 @@
 
 require_once __DIR__ . '/contract.php';
 
+/** 退费原因标签（v13）：固定选项，便于按月做归因统计；不要自由输入，否则统计等于没有 */
+function refund_causes(): array {
+    return ['搬家/距离远', '伤病停训', '时间冲突', '价格原因', '换机构', '课程不满意', '孩子兴趣转移', '其他'];
+}
+
+/**
+ * 大额退费阈值（v13）：达到该金额的退费必须由第二位管理员复核。
+ * 0 表示不启用双人复核（小机构只有一个账号时也能正常退费）。
+ */
+function refund_threshold(): float {
+    $v = (float)(site_config('refund_second_threshold') ?: 0);
+    return $v > 0 ? $v : 0.0;
+}
+
+/** 保存大额退费阈值 */
+function refund_threshold_save(PDO $pdo, float $v, string $by): array {
+    if ($v < 0 || $v > 1000000) return [false, '阈值应在 0 ~ 1000000 之间（0 = 关闭双人复核）'];
+    $now = date('Y-m-d H:i:s');
+    $old = (string)(site_config('refund_second_threshold') ?: '');
+    $pdo->prepare("INSERT INTO web_setting(skey,sval,remark,updated_at) VALUES('refund_second_threshold',?,'大额退费双人复核阈值',?)
+                   ON CONFLICT(skey) DO UPDATE SET sval=excluded.sval, updated_at=excluded.updated_at")
+        ->execute([(string)$v, $now]);
+    // 丢掉本请求的配置缓存：保存后紧接着的校验/展示要立刻用新阈值
+    if (function_exists('site_config_forget')) site_config_forget();
+    log_operation('退费复核阈值修改', '阈值 ' . ($old === '' ? '未设置' : $old) . ' → ' . $v . '（0=关闭复核）', 'web_setting:refund_second_threshold');
+    return [true, '已保存'];
+}
+
 /** 退费状态 → [文案, 徽章类] */
 function refund_status_meta(int $status): array {
     $m = [
@@ -84,20 +112,43 @@ function refund_check(PDO $pdo, int $studentId, int $contractId, float $amount, 
 /**
  * 审批通过：真正执行退费（写 finance + lesson_log），并把申请单置为已退款。
  * 整个过程一个事务：要么钱和课时都退掉，要么都不动。
+ *
+ * 大额双人复核（v13）：金额 ≥ refund_threshold() 时，必须传 $secondBy，
+ * 且第二人不能是审批人自己 —— 一个人既申请又审批又复核，等于没有复核。
+ * 阈值设为 0 时不启用（单人机构仍可正常退费）。
+ *
  * @return array{ok:bool, code:string, finance_id?:int}
- *         code: ok | notfound | handled | <refund_check 的失败码> | dberr
+ *         code: ok | notfound | handled | needsecond | samesec | <refund_check 的失败码> | dberr
  */
-function refund_approve(PDO $pdo, int $applyId, string $auditor, string $note = ''): array {
+function refund_approve(PDO $pdo, int $applyId, string $auditor, string $note = '', string $secondBy = ''): array {
     $st = $pdo->prepare("SELECT * FROM refund_apply WHERE id=?");
     $st->execute([$applyId]);
     $ra = $st->fetch();
     if (!$ra) return ['ok' => false, 'code' => 'notfound'];
     if ((int)$ra['status'] !== 0) return ['ok' => false, 'code' => 'handled'];
 
+    // 月结锁定（v14）：当月已结账，不允许再审出退费流水
+    require_once __DIR__ . '/month_close.php';
+    if (mc_is_locked($pdo, date('Y-m'))) return ['ok' => false, 'code' => 'locked'];
+
     $studentId  = (int)$ra['student_id'];
     $contractId = (int)$ra['contract_id'];
     $amount     = (float)$ra['amount'];
     $lessons    = (int)$ra['lessons'];
+
+    // 大额退费的双人复核：先卡这一关，避免走完账再回滚
+    $thr = refund_threshold();
+    $secondBy = trim($secondBy);
+    if ($thr > 0 && $amount + 0.0001 >= $thr) {
+        if ($secondBy === '') return ['ok' => false, 'code' => 'needsecond'];
+        if ($secondBy === $auditor) return ['ok' => false, 'code' => 'samesec'];
+        // 复核人必须是存在且启用的管理员账号
+        $chk2 = $pdo->prepare("SELECT COUNT(*) FROM users WHERE username=? AND status=1");
+        $chk2->execute([$secondBy]);
+        if ((int)$chk2->fetchColumn() === 0) return ['ok' => false, 'code' => 'needsecond'];
+    } else {
+        $secondBy = '';   // 未达阈值时不记复核人，避免留下"看起来复核过"的假象
+    }
 
     // 二次校验：从申请到审批之间可能已经消课/退过费
     $chk = refund_check($pdo, $studentId, $contractId, $amount, $lessons);
@@ -121,8 +172,20 @@ function refund_approve(PDO $pdo, int $applyId, string $auditor, string $note = 
                 ->execute([$studentId, $contractId, -$lessons, $logRemark, $auditor, $now]);
         }
 
-        $pdo->prepare("UPDATE refund_apply SET status=1, audit_by=?, audit_at=?, audit_note=?, finance_id=? WHERE id=?")
-            ->execute([$auditor, $now, $note, $finId, $applyId]);
+        $pdo->prepare("UPDATE refund_apply SET status=1, audit_by=?, audit_at=?, audit_note=?, finance_id=?, second_by=?, second_at=? WHERE id=?")
+            ->execute([$auditor, $now, $note, $finId, $secondBy, $secondBy !== '' ? $now : '', $applyId]);
+
+        // 监管台账同步冲减：退出去的钱必须从台账余额里减掉，否则台账会一直显示「钱还在监管账户」
+        // 失败不阻断退费（钱已经退了是既成事实），只记日志留给人工核对
+        $supTip = '';
+        if ($contractId > 0) {
+            require_once __DIR__ . '/supervise.php';
+            $sr = sup_auto_refund($pdo, $contractId, $amount, $auditor, '退费冲减（申请单 #' . $applyId . '）');
+            if (!empty($sr['ok'])) $supTip = ' 监管台账冲减=' . number_format((float)$sr['amount'], 2);
+            elseif (($sr['code'] ?? '') === 'dup') $supTip = ' 监管台账此前已冲减';
+            elseif (($sr['code'] ?? '') === 'nobal') $supTip = ' 该合同未纳入监管，未冲减';
+            else $supTip = ' 监管台账冲减失败：' . (string)($sr['msg'] ?? '');
+        }
         $pdo->commit();
     } catch (PDOException $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
@@ -130,7 +193,8 @@ function refund_approve(PDO $pdo, int $applyId, string $auditor, string $note = 
     }
 
     log_operation('退费审批通过', "申请单ID={$applyId} 学员={$chk['stu']['name']} ID={$studentId} 金额={$amount} 课时=-{$lessons}"
-        . ($contractNo !== '' ? " 合同={$contractNo}" : '') . " 审批人={$auditor}");
+        . ($contractNo !== '' ? " 合同={$contractNo}" : '') . " 审批人={$auditor}"
+        . ($secondBy !== '' ? " 第二复核人={$secondBy}" : '') . ($supTip ?? ''));
     notice_to_student($studentId, '退费已办理',
         '您的退费申请已通过，金额 ¥' . number_format($amount, 2) . '，扣减课时 ' . $lessons
         . '。' . ($contractNo !== '' ? '（合同 ' . $contractNo . '）' : '') . '如有疑问请联系机构前台。', true);

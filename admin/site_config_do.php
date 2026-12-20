@@ -76,5 +76,7 @@ foreach ($allow as $k) {
 }
 
 log_operation('网站配置修改', "保存 {$cnt} 项网站基础信息配置");
+// 配置读的是请求内缓存，这里先丢掉，避免本请求后续代码（如审计比对）拿到旧值
+if (function_exists('site_config_forget')) site_config_forget();
 header('Location: ' . site_url('admin/site_config.php?msg=ok'));
 exit;

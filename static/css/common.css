@@ -30,7 +30,8 @@ a:hover { text-decoration: underline; }
 }
 .topbar .logo { display: table-cell; font-weight: bold; font-size: 16px; white-space: nowrap; }
 .topbar .menu { display: table-cell; text-align: right; }
-.topbar .menu a { color: #fff; margin-left: 14px; font-size: 14px; }
+/* 菜单项作为整体换行：否则中文会在行尾被拆断（如「成长档案」变成「成」+「长档案」） */
+.topbar .menu a { display: inline-block; white-space: nowrap; color: #fff; margin-left: 14px; font-size: 14px; }
 .topbar .menu a:hover { color: #ffd54f; text-decoration: none; }
 
 /* ============ 通用容器 ============ */
@@ -462,6 +463,9 @@ img { max-width: 100%; height: auto; }
    二维码必须保持「深色模块 + 纯白底」，不要给它加深色主题背景，否则扫不出来。
    ------------------------------------------------------------ */
 .qr-img { display: block; background: #fff; }
+/* 反色模式：个别手机摄像头对「黑底白码」更敏感。filter 连白底一起反转成黑底白码，
+   码矩阵不变、解码结果一致；仅作为扫码困难时的可选手段，默认仍是白底黑码。 */
+.qr-img.qr-invert { filter: invert(1); }
 .qr-img.inline { display: inline-block; vertical-align: middle; }
 .qr-cell { text-align: center; }
 .qr-cell .qr-img { margin: 0 auto; }
@@ -645,6 +649,84 @@ img { max-width: 100%; height: auto; }
 .qr-mask.qr-full .qr-tip { margin: 8px 0 0; font-size: 14px; }
 .qr-mask.qr-full .qr-actions { flex: 0 0 auto; padding-bottom: 6px; }
 .qr-mask.qr-full .qr-link { display: none; }
+
+/* ============ 基础动效（2026-12-18 一期）============
+   A1 按钮反馈：过渡 + 按下瞬间缩放；A2 弹窗打开动画（纯 animation，不改 display 控制方式，
+   兼容 .show 类与 footer openModal 的 inline style.display 两套机制）；A3 提示条入场；
+   A4 表格行/统计卡 hover；A5 提交中转圈（配合 static/js/protect.js）；A6 弱化动效无障碍。 */
+.btn, button {
+    transition: background .15s ease, box-shadow .15s ease, transform .06s ease;
+}
+.btn:active, button:active, a.btn:active { transform: scale(.97); }
+.stat-box { transition: transform .15s ease, box-shadow .15s ease; }
+.stat-box:hover { transform: translateY(-2px); box-shadow: 0 6px 18px rgba(21,101,192,.12); }
+
+/* A5 提交中转圈：protect.js 给提交按钮加 is-loading 时生效（<input> 无伪元素，仅禁用+改文案） */
+.btn.is-loading {
+    position: relative; opacity: .88; pointer-events: none;
+    padding-right: 32px;
+}
+.btn.is-loading::after {
+    content: ""; position: absolute; right: 10px; top: 50%;
+    width: 12px; height: 12px; margin-top: -6px;
+    border: 2px solid rgba(255,255,255,.35);
+    border-top-color: #fff; border-radius: 50%;
+    animation: btn-spin .7s linear infinite;
+}
+@keyframes btn-spin { to { transform: rotate(360deg); } }
+
+/* A2 弹窗打开动画：display 切到可见的瞬间播放一次；关闭仍为硬切（无淡出，保持原逻辑零改动）。
+   .modal-box 常态 transform 为 translate(-50%,-50%)，keyframes 终点必须与之一致，否则动画结束会跳变。 */
+.modal-mask.show { animation: fade-in .18s ease; }
+.modal-box { animation: box-in .2s ease; }
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes box-in {
+    from { opacity: 0; transform: translate(-50%, calc(-50% + 14px)); }
+    to   { opacity: 1; transform: translate(-50%, -50%); }
+}
+/* A2b 二维码弹窗（qr-pack.js 用 display:flex 直切，同样改为打开时淡入一次） */
+.qr-mask { animation: fade-in .18s ease; }
+
+/* A3 操作结果提示条：下拉淡入一次 */
+.msg { animation: msg-in .22s ease; }
+@keyframes msg-in {
+    from { opacity: 0; transform: translateY(-6px); }
+    to   { opacity: 1; transform: none; }
+}
+
+/* ------------------------------------------------------------
+   操作提示机制增强（lib/error.php → msg_html() 输出的 .msg 统一生效）
+   B1 成功提示自动淡出：ok 类约 10 秒后淡出并收拢占位 —— 成功信息看一眼就够，
+       不该常驻占屏；err / warn / info 常驻（错误必须让人看清楚，不自动消失）。
+       ⚠️ prefers-reduced-motion 下豁免（见文件尾 A6 块）：否则动画被压到 0.01ms，
+          提示瞬间消失，减弱动效的用户反而看不到任何反馈。
+   B2 状态符号：纯 CSS 文字符号，不用图标库（项目禁第三方图标库约束）。
+   ------------------------------------------------------------ */
+.msg.ok { animation: msgAutoHide 10s ease forwards; }
+@keyframes msgAutoHide {
+    0%, 82% { opacity: 1; }
+    100% { opacity: 0; visibility: hidden; margin: 0; padding: 0; border-width: 0; height: 0; overflow: hidden; }
+}
+.msg.ok::before   { content: '✓ '; font-weight: 700; }
+.msg.err::before  { content: '✗ '; font-weight: 700; }
+.msg.warn::before { content: '△ '; font-weight: 700; }
+.msg.info::before { content: 'ℹ '; font-weight: 700; }
+
+/* A4 表格行 hover 背景平滑过渡 */
+tbody tr > td { transition: background .12s ease; }
+
+/* A6 无障碍：系统开启「减弱动态效果」时关闭全部动画 */
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation-duration: .01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: .01ms !important;
+    }
+    /* B1 豁免：成功提示的「自动淡出」是功能行为而非装饰动画。
+       若跟着上面压到 0.01ms，提示会瞬间消失 —— 减弱动效的用户反而看不到反馈。
+       这里关闭淡出让提示常驻，由用户自己刷新/跳转离开。 */
+    .msg.ok { animation: none !important; }
+}
 
 @media (max-width: 768px) {
     .qr-mask { padding: 8px; align-items: flex-start; padding-top: 16px; }

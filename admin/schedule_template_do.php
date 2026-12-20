@@ -59,6 +59,12 @@ if ($act === 'save') {
 
     $stuIds   = v_post_ids('student_id');
     $coachIds = v_post_ids('coach_id');
+    $classId  = v_post_int('class_id');
+    if ($classId > 0) {
+        $ck = $pdo->prepare("SELECT COUNT(*) FROM class_group WHERE id=? AND deleted_at='' AND status=1");
+        $ck->execute([$classId]);
+        if ((int)$ck->fetchColumn() < 1) $classId = 0;
+    }
 
     // 逐条给出具体原因（顺序与原来的 if/elseif 链一致），提示语一字未改
     $fail = v_first([
@@ -108,12 +114,12 @@ if ($act === 'save') {
         $exist = $pdo->prepare("SELECT COUNT(*) FROM schedule_template WHERE id=?");
         $exist->execute([$id]);
         if ((int)$exist->fetchColumn() === 0) { header('Location: ' . site_url($back . '?msg=err')); exit; }
-        $pdo->prepare("UPDATE schedule_template SET name=?, weekdays=?, start_hm=?, end_hm=?, coach_id=?, coach_ids=?, student_id=?, student_ids=?, court_id=?, course_id=?, remark=?, status=? WHERE id=?")
-            ->execute([$name, $wdCsv, $startHm, $endHm, $coachIds[0], $coachCsv, $stuIds[0], $stuCsv, $courtId, $courseId, $remark, $status, $id]);
+        $pdo->prepare("UPDATE schedule_template SET name=?, weekdays=?, start_hm=?, end_hm=?, coach_id=?, coach_ids=?, student_id=?, student_ids=?, class_id=?, court_id=?, course_id=?, remark=?, status=? WHERE id=?")
+            ->execute([$name, $wdCsv, $startHm, $endHm, $coachIds[0], $coachCsv, $stuIds[0], $stuCsv, $classId, $courtId, $courseId, $remark, $status, $id]);
         log_operation('排课模板修改', '模板ID=' . $id . '「' . $name . '」' . stpl_wd_text($wdCsv) . ' ' . $startHm . '-' . $endHm);
     } else {
-        $pdo->prepare("INSERT INTO schedule_template(name,weekdays,start_hm,end_hm,coach_id,coach_ids,student_id,student_ids,court_id,course_id,remark,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
-            ->execute([$name, $wdCsv, $startHm, $endHm, $coachIds[0], $coachCsv, $stuIds[0], $stuCsv, $courtId, $courseId, $remark, $status, $now]);
+        $pdo->prepare("INSERT INTO schedule_template(name,weekdays,start_hm,end_hm,coach_id,coach_ids,student_id,student_ids,class_id,court_id,course_id,remark,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+            ->execute([$name, $wdCsv, $startHm, $endHm, $coachIds[0], $coachCsv, $stuIds[0], $stuCsv, $classId, $courtId, $courseId, $remark, $status, $now]);
         $id = (int)$pdo->lastInsertId();
         log_operation('排课模板新增', '模板ID=' . $id . '「' . $name . '」' . stpl_wd_text($wdCsv) . ' ' . $startHm . '-' . $endHm . ' 学员' . count($stuIds) . '名 教练' . count($coachIds) . '名');
     }

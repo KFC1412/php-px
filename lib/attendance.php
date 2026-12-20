@@ -82,9 +82,13 @@ function att_salt_date(int $scheduleId): string {
     }
 }
 
-/** 某次排课的签到令牌（HMAC，防伪造；盐含排课日期，跨天即失效） */
+/** 某次排课的签到令牌（HMAC，防伪造；盐含排课日期，跨天即失效）
+ *  长度 12 位十六进制 = 48bit 熵：暴力猜中概率 ~1/2.8e14，配合登录失败锁定足够安全。
+ *  从 24 位缩到 12 位是为了把签到 URL 压到 ~58 字符，降低二维码密度、提升屏幕→摄像头识别率。
+ *  ⚠️ 改长度会让旧二维码当天失效（跨天本就失效），低峰期上线即可。 */
+const ATT_TOKEN_LEN = 12;
 function att_token(int $scheduleId): string {
-    return substr(hash_hmac('sha256', 'att|' . $scheduleId . '|' . att_salt_date($scheduleId), att_secret()), 0, 24);
+    return substr(hash_hmac('sha256', 'att|' . $scheduleId . '|' . att_salt_date($scheduleId), att_secret()), 0, ATT_TOKEN_LEN);
 }
 
 /** 校验签名令牌 */
@@ -115,7 +119,7 @@ function att_sign_url(int $scheduleId): string {
 function att_direct_token(int $scheduleId): string {
     if ($scheduleId <= 0) return '';
     // 与二维码令牌同源：盐含排课日期，跨天即失效（避免截图/转发的旧链接被长期使用）
-    return substr(hash_hmac('sha256', 'attdirect|' . $scheduleId . '|' . att_salt_date($scheduleId), att_secret()), 0, 24);
+    return substr(hash_hmac('sha256', 'attdirect|' . $scheduleId . '|' . att_salt_date($scheduleId), att_secret()), 0, ATT_TOKEN_LEN);
 }
 
 /** 校验一键签到直达令牌 */

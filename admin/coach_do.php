@@ -20,13 +20,10 @@ if ($act === 'del') {
             $pdo->prepare("UPDATE coach SET status=0 WHERE id=?")->execute([$id]);
             log_operation('教练停用', '教练ID=' . $id . ' 已被排课引用，仅停用');
         } else {
-            // 无引用可物理删除
-            $row = $pdo->query("SELECT avatar FROM coach WHERE id=" . $id)->fetch();
-            if ($row && $row['avatar'] && is_file(__DIR__ . '/../' . $row['avatar'])) {
-                @unlink(__DIR__ . '/../' . $row['avatar']);
-            }
-            $pdo->prepare("DELETE FROM coach WHERE id=?")->execute([$id]);
-            log_operation('教练删除', '教练ID=' . $id);
+            // 无引用：移入回收站（保留头像文件，恢复时仍可用）
+            require_once __DIR__ . '/../lib/trash.php';
+            $r = trash_delete($pdo, 'coach', $id, '教练');
+            log_operation('教练删除', '教练ID=' . $id . ' 已移入回收站');
         }
         header('Location: ' . site_url('admin/coach.php?msg=ok'));
     }

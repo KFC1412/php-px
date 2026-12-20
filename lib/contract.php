@@ -139,6 +139,117 @@ function contract_render(string $tpl, array $vars): string {
 }
 
 /**
+ * 合同变量中文名（v13 模板变量体检用）。
+ * 只用于界面提示，不影响渲染；新增变量时要在这里与 contract_vars() 同步补一行。
+ */
+function contract_var_labels(): array {
+    return [
+        'contract_no'        => '合同编号',
+        'title'              => '合同标题',
+        'site_name'          => '机构名称',
+        'party_a'            => '甲方名称',
+        'party_a_addr'       => '甲方地址',
+        'party_a_phone'      => '甲方电话',
+        'party_a_license'    => '办学许可证号',
+        'party_a_credit'     => '统一社会信用代码',
+        'party_a_rep'        => '法定代表人',
+        'party_a_account'    => '预收费监管账户',
+        'party_a_bank'       => '开户银行',
+        'party_a_insurance'  => '投保情况',
+        'party_a_supervisor' => '主管部门',
+        'student_name'       => '学员姓名',
+        'student_phone'      => '学员电话',
+        'student_age'        => '学员年龄',
+        'total_lesson'       => '总课时',
+        'unit_price'         => '课程单价',
+        'lesson_minutes'     => '单课时长',
+        'amount'             => '合同总金额',
+        'amount_cn'          => '金额大写',
+        'start_date'         => '开课日期',
+        'end_date'           => '结课日期',
+        'coach_name'         => '主教练',
+        'court_name'         => '授课场地',
+        'sign_date'          => '签署日期',
+        'guardian_name'      => '监护人姓名',
+        'guardian_relation'  => '监护关系',
+        'guardian_phone'     => '监护人电话',
+        'guardian_block'     => '监护人身份块（整段）',
+        'guardian_clause'    => '未成年人特别条款（整段）',
+    ];
+}
+
+/**
+ * 合同模板变量体检（v13）
+ * ------------------------------------------------------------------
+ * 为什么需要：contract_render() 对「没有的变量」是静默替换成空串的。
+ * 模板里把 {{student_name}} 打成 {{student_nmae}}，合同正文那一行就空白，
+ * 而合同已经发给家长签了 —— 这种错只能靠人眼看出来，几乎必漏。
+ *
+ * 做法：用「成年」「未成年」两套示例数据各渲染一次，
+ *   · 两套里都不认识的变量 → unknown（打错字/非法字符），保存时要拦；
+ *   · 两套里都渲染成空的变量 → empty（多为站点资质没填），只提醒不拦；
+ *   · 关键变量根本没出现在模板里 → required_missing，只提醒（可能有别的模板版本）。
+ *
+ * @param string $tpl  模板正文
+ * @param array  $base 可选的示例合同字段（不传则用一套满值示例）
+ * @return array{used:array<int,string>,unknown:array<int,array{raw:string,key:string}>,empty:array<int,array{key:string,label:string}>,required_missing:array<int,array{key:string,label:string}>}
+ */
+function contract_template_lint(string $tpl, array $base = []): array {
+    $demo = [
+        'no' => 'HT-DEMO-0001', 'title' => '羽毛球培训服务合同',
+        'amount' => 3980, 'total_lesson' => 40, 'unit_price' => 99.5, 'lesson_minutes' => 60,
+        'start_date' => '2026-01-01', 'end_date' => '2026-06-30',
+        'coach_name' => '张教练', 'court_name' => '一号场地',
+        'is_minor' => 1, 'guardian_name' => '李某某', 'guardian_relation' => '母亲', 'guardian_phone' => '13800000000',
+    ];
+    foreach ($base as $k => $v) $demo[$k] = $v;
+
+    $stuMinor = ['name' => '示例学员', 'phone' => '13900000000', 'birthday' => '2012-05-01'];
+    $stuAdult = ['name' => '示例学员', 'phone' => '13900000000', 'birthday' => '1998-05-01'];
+    $varsMinor = contract_vars($demo, $stuMinor);
+    $demoAdult = $demo; $demoAdult['is_minor'] = 0;
+    $varsAdult = contract_vars($demoAdult, $stuAdult);
+
+    // 允许出现的占位符字母范围与 contract_render() 一致；其余字符一律算写错
+    preg_match_all('/\{\{\s*([^{}]*?)\s*\}\}/', $tpl, $m);
+    $used = [];
+    $unknown = [];
+    foreach ($m[1] as $raw) {
+        $key = strtolower(trim($raw));
+        if ($key === '') { $unknown[''] = ['raw' => '{{}}', 'key' => '']; continue; }
+        if (!preg_match('/^[a-z0-9_]+$/', $key) || (!isset($varsMinor[$key]) && !isset($varsAdult[$key]))) {
+            if (!isset($unknown[$key])) $unknown[$key] = ['raw' => '{{' . $raw . '}}', 'key' => $key];
+            continue;
+        }
+        $used[$key] = true;
+    }
+
+    $labels = contract_var_labels();
+    $empty = [];
+    foreach (array_keys($used) as $k) {
+        $a = (string)($varsMinor[$k] ?? '');
+        $b = (string)($varsAdult[$k] ?? '');
+        if (trim($a) === '' && trim($b) === '') {
+            $empty[] = ['key' => $k, 'label' => (string)($labels[$k] ?? $k)];
+        }
+    }
+
+    // 合同成立的最低信息量：缺这些，签下来的纸没法定量
+    $required = ['contract_no', 'party_a', 'student_name', 'total_lesson', 'amount', 'start_date', 'end_date'];
+    $missing = [];
+    foreach ($required as $k) {
+        if (!isset($used[$k])) $missing[] = ['key' => $k, 'label' => (string)($labels[$k] ?? $k)];
+    }
+
+    return [
+        'used'             => array_keys($used),
+        'unknown'          => array_values($unknown),
+        'empty'            => $empty,
+        'required_missing' => $missing,
+    ];
+}
+
+/**
  * 合同变量表：正文模板里可用的占位符。
  * 金额/课时等以 contract 记录为准，甲方信息取站点配置，学员信息取 student 表。
  * 未成年人（is_minor=1）额外提供监护人四个变量 + 监护人条款整段 {{guardian_clause}}。
@@ -660,14 +771,18 @@ function contract_paid(PDO $pdo, int $contractId): array {
 
 /**
  * 履约状态：结清 / 部分收款 / 未收款 / 超收。
- * 口径：合同金额与实收净额比较，允许 0.01 的浮点误差。
+ * 口径（2026-12-17 修正）：欠不欠只看「缴费合计」——退费是机构退钱给学员，
+ * 不构成学员欠款，不能拿净额（缴费−退费）当待收，否则退过费的合同永远停在
+ * 「部分收款」且待收 > 0，误导催收与补缴。超收则用实收净额判断（缴满后退完
+ * 净额仍超合同金额才是真多收）。允许 0.01 的浮点误差。
  */
 function contract_pay_state(array $c, array $paid): array {
     $amount = (float)($c['amount'] ?? 0);
-    $net    = (float)($paid['net'] ?? 0);
+    $pay    = (float)($paid['pay'] ?? $paid['net'] ?? 0);  // 缴费合计（判欠款）；调用方只传 net 时退化为旧口径
+    $net    = (float)($paid['net'] ?? $pay);               // 实收净额（判超收）
     if ($amount <= 0)                 return ['key' => 'free',  'text' => '未约定金额', 'cls' => 'gray'];
-    if ($net <= 0.009)                return ['key' => 'none',  'text' => '未收款',     'cls' => 'red'];
-    if ($net + 0.01 < $amount)        return ['key' => 'part',  'text' => '部分收款',   'cls' => 'orange'];
+    if ($pay <= 0.009)                return ['key' => 'none',  'text' => '未收款',     'cls' => 'red'];
+    if ($pay + 0.01 < $amount)        return ['key' => 'part',  'text' => '部分收款',   'cls' => 'orange'];
     if ($net - 0.01 > $amount)        return ['key' => 'over',  'text' => '超收',       'cls' => 'red'];
     return ['key' => 'done', 'text' => '已结清', 'cls' => 'green'];
 }

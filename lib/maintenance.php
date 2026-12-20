@@ -171,6 +171,25 @@ if (!function_exists('maintenance_guard')) {
             $v = site_config('site_name');
             if ($v !== '') $siteName = $v;
         } catch (Throwable $e) { }
+        // 自定义维护页文案（后台「系统模式」页配置，web_setting 存储）：
+        //   maintenance_title   —— 大标题；留空用默认「系统维护中」
+        //   maintenance_message —— 正文；留空用默认文案，支持 {site} 占位符引用站点名
+        // 读取失败/未配置一律回退默认，维护页绝不能因为文案配置问题而崩溃。
+        $custTitle = '';
+        $custMsg   = '';
+        try {
+            $custTitle = trim((string)site_config('maintenance_title'));
+            $custMsg   = trim((string)site_config('maintenance_message'));
+        } catch (Throwable $e) { $custTitle = ''; $custMsg = ''; }
+        // 生效标题与正文：自定义优先，回退默认；{site} 占位符替换为站点名。
+        // 转义在计算处一次定型：自定义文案按纯文本整体转义（管理员输入不允许 HTML）；
+        // 默认文案里站点名先转义、<br> 作为固定标记保留（渲染处直接输出，不再二次处理）。
+        $showTitle = $custTitle !== '' ? $custTitle : '系统维护中';
+        if ($custMsg !== '') {
+            $showMsgHtml = htmlspecialchars(str_replace('{site}', $siteName, $custMsg), ENT_QUOTES, 'UTF-8');
+        } else {
+            $showMsgHtml = htmlspecialchars($siteName, ENT_QUOTES, 'UTF-8') . '正在进行系统升级维护，<br>暂时无法访问，请稍后再来。';
+        }
         // 定时维护时，维护页显示结束倒计时；归零自动刷新恢复
         $cd = maintenance_countdown();
         $hasEndCd = ($cd['show'] && $cd['mode'] === 'end');
@@ -180,7 +199,7 @@ if (!function_exists('maintenance_guard')) {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>系统维护中 - <?= htmlspecialchars($siteName, ENT_QUOTES, 'UTF-8') ?></title>
+<title><?= htmlspecialchars($showTitle, ENT_QUOTES, 'UTF-8') ?> - <?= htmlspecialchars($siteName, ENT_QUOTES, 'UTF-8') ?></title>
 <style>
   * { box-sizing: border-box; }
   body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
@@ -201,13 +220,16 @@ if (!function_exists('maintenance_guard')) {
                  text-decoration:none; font-family:inherit; }
   .btn-refresh:hover { background:#0d4fa0; }
   .btn-refresh:active { transform:translateY(1px); }
+  .admin-entry { margin-top:16px; color:#646a73; font-size:13px; }
+  .admin-entry a { color:#1565c0; text-decoration:none; font-weight:500; }
+  .admin-entry a:hover { text-decoration:underline; }
 </style>
 </head>
 <body>
   <div class="box">
     <div class="icon">🛠️</div>
-    <h1>系统维护中</h1>
-    <p><?= htmlspecialchars($siteName, ENT_QUOTES, 'UTF-8') ?>正在进行系统升级维护，<br>暂时无法访问，请稍后再来。</p>
+    <h1><?= htmlspecialchars($showTitle, ENT_QUOTES, 'UTF-8') ?></h1>
+    <p><?= $showMsgHtml ?></p>
     <?php if ($hasEndCd): ?>
       <div class="cd-box">
         <div class="cd-label">预计恢复时间倒计时</div>
@@ -215,7 +237,10 @@ if (!function_exists('maintenance_guard')) {
       </div>
     <?php endif; ?>
     <div><button type="button" class="btn-refresh" id="maintRefreshBtn" onclick="window.location.reload()">立即刷新</button></div>
-    <div class="tip">如需协助请联系管理员 · 维护期间仅管理员可登录后台</div>
+    <div class="admin-entry">
+      管理员如需在维护期间继续操作，<a href="<?= htmlspecialchars(site_url('admin/login.php'), ENT_QUOTES, 'UTF-8') ?>">前往后台登录 ›</a>
+    </div>
+    <div class="tip">维护期间仅管理员可登录后台 · 普通访客请稍后再来</div>
   </div>
   <?php if ($hasEndCd): ?>
   <script>

@@ -18,7 +18,7 @@ $list = $pdo->query("SELECT a.*, c.name AS coach_name, c.phone AS coach_phone
                      ORDER BY a.id DESC LIMIT 100")->fetchAll();
 
 // 发起表单用：列出所有教练（标注是否已授权）
-$coaches = $pdo->query("SELECT id, name, phone, can_sign_agreement, status FROM coach ORDER BY id DESC")->fetchAll();
+$coaches = $pdo->query("SELECT id, name, phone, can_sign_agreement, status FROM coach WHERE IFNULL(deleted_at,'') = '' ORDER BY id DESC")->fetchAll();
 
 $selCoach = (int)($_GET['coach_id'] ?? 0);
 ?>
@@ -38,9 +38,7 @@ $selCoach = (int)($_GET['coach_id'] ?? 0);
   .link-btn { color:#1769e0; text-decoration:none; }
 </style>
 
-<?php if ($msg === 'ok'): ?><div class="alert alert-success">操作成功</div><?php endif; ?>
-<?php if ($msg === 'err'): ?><div class="alert alert-danger">操作失败，请重试</div><?php endif; ?>
-<?php if ($msg === 'noauth'): ?><div class="alert alert-danger">该教练未获授权签署合作协议，请先在教练管理中勾选「可签署合作协议」</div><?php endif; ?>
+<?= msg_html('admin.coach_agreement') ?>
 
 <div class="ca-tip">
   💡 只有勾选了「可签署合作协议」权限的教练才能签署。发起后，在教练端「合作协议」页用教练账号登录即可查看并手写签名签署。

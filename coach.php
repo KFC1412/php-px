@@ -5,7 +5,7 @@ require_once __DIR__ . '/config.php';
 $pdo = db();
 
 $pageTitle = '教练团队 - ' . (site_config('site_name') ?: '阳光羽毛球培训中心');
-$coaches = $pdo->query("SELECT * FROM coach WHERE status=1 ORDER BY id ASC")->fetchAll();
+$coaches = $pdo->query("SELECT * FROM coach WHERE status=1 AND IFNULL(deleted_at,'') = '' ORDER BY id ASC")->fetchAll();
 require __DIR__ . '/header.php';
 ?>
 <div class="card">

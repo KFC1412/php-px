@@ -8,11 +8,14 @@ $_siteName = site_config('site_name') ?: '阳光羽毛球培训中心';
 $nav = [
     'index.php'       => '中心首页',
     'my_schedule.php' => '我的排课',
+    'avail.php'       => '可排时段',
     'attendance.php'  => '签到点名',
     'my_students.php' => '我的学员',
     'leave.php'       => '学员请假',
+    'review.php'      => '课后点评',
     'agreement.php'   => '合作协议',
     'profile.php'     => '个人资料',
+    'my_statement.php'=> '课酬对账',
 ];
 ?>
 <!DOCTYPE html>

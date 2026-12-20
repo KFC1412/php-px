@@ -15,8 +15,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && v_get('act', '', false) === 'del') {
             $pdo->prepare("UPDATE court SET status=0 WHERE id=?")->execute([$id]);
             log_operation('场地停用', '场地ID=' . $id . ' 已被排课引用，仅停用');
         } else {
-            $pdo->prepare("DELETE FROM court WHERE id=?")->execute([$id]);
-            log_operation('场地删除', '场地ID=' . $id);
+            require_once __DIR__ . '/../lib/trash.php';
+            trash_delete($pdo, 'court', $id, '场地');
+            log_operation('场地删除', '场地ID=' . $id . ' 已移入回收站');
         }
         header('Location: ' . site_url('admin/court.php?msg=delok'));
     }

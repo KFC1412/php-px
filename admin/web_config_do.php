@@ -129,17 +129,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && v_get('act', '', false) === 'movefil
     exit;
 }
 
-// ---------- 删除内容（连同附件文件） ----------
+// ---------- 删除内容（移入回收站，附件行与文件保留，恢复后仍在） ----------
 if ($_SERVER['REQUEST_METHOD'] === 'GET' && v_get('act', '', false) === 'del') {
     csrf_check_get();   // 统一 GET CSRF 强校验
     $id = v_get_int('id');
     if ($id > 0) {
-        $st = $pdo->prepare("SELECT path FROM web_file WHERE content_id=?");
-        $st->execute([$id]);
-        foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $p) webcfg_unlink_path((string)$p);
-        $pdo->prepare("DELETE FROM web_file WHERE content_id=?")->execute([$id]);
-        $pdo->prepare("DELETE FROM web_content WHERE id=?")->execute([$id]);
-        log_operation('网站内容删除', '内容ID=' . $id);
+        require_once __DIR__ . '/../lib/trash.php';
+        trash_delete($pdo, 'web_content', $id, '网站内容');
+        log_operation('网站内容删除', '内容ID=' . $id . ' 已移入回收站');
         header('Location: ' . site_url('admin/web_config.php?msg=delok'));
     }
     exit;

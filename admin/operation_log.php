@@ -41,10 +41,34 @@ if (!$list && $opPage > 1) {
         <input type="text" name="type" placeholder="操作类型关键词" value="<?= xclean($typeFilter) ?>" style="width:auto;display:inline-block">
         <button type="submit" class="small">查询</button>
     </form>
+    <?php
+    // 变更对照：把 before_json / after_json 摊成字段级差异，只显示真正变了的字段
+    $logDiff = function ($bJson, $aJson) {
+        $b = json_decode((string)$bJson, true);
+        $a = json_decode((string)$aJson, true);
+        if (!is_array($b) && !is_array($a)) return '';
+        $b = is_array($b) ? $b : [];
+        $a = is_array($a) ? $a : [];
+        $keys = array_unique(array_merge(array_keys($b), array_keys($a)));
+        $rows = '';
+        foreach ($keys as $k) {
+            if (in_array((string)$k, ['updated_at', 'created_at', 'csrf_token'], true)) continue;
+            $ov = is_array($b[$k] ?? null) ? json_encode($b[$k], JSON_UNESCAPED_UNICODE) : (string)($b[$k] ?? '');
+            $nv = is_array($a[$k] ?? null) ? json_encode($a[$k], JSON_UNESCAPED_UNICODE) : (string)($a[$k] ?? '');
+            if ($ov === $nv) continue;   // 没变化的字段不占版面
+            $rows .= '<tr><td style="width:24%">' . xclean((string)$k) . '</td>'
+                . '<td style="color:#b00">' . xclean($ov) . '</td>'
+                . '<td style="color:#087f23">' . xclean($nv) . '</td></tr>';
+        }
+        if ($rows === '') return '';
+        return '<details><summary style="cursor:pointer;color:#06c">查看变更</summary>'
+            . '<table class="grid" style="margin-top:4px"><tr><th>字段</th><th>变更前</th><th>变更后</th></tr>' . $rows . '</table></details>';
+    };
+    ?>
     <div class="table-wrap"><table class="grid">
-        <tr><th>ID</th><th>时间</th><th>操作人</th><th>操作类型</th><th>内容</th></tr>
+        <tr><th>ID</th><th>时间</th><th>操作人</th><th>操作类型</th><th>内容</th><th>变更对照</th></tr>
         <?php if (!$list): ?>
-            <tr><td colspan="5" style="color:#999;text-align:center">本月无日志</td></tr>
+            <tr><td colspan="6" style="color:#999;text-align:center">本月无日志</td></tr>
         <?php else: foreach ($list as $r): ?>
             <tr>
                 <td><?= (int)$r['id'] ?></td>
@@ -52,6 +76,7 @@ if (!$list && $opPage > 1) {
                 <td><?= xclean($r['realname'] ?: $r['username']) ?></td>
                 <td><span class="badge blue"><?= xclean($r['operate_type']) ?></span></td>
                 <td><?= xclean($r['content']) ?></td>
+                <td><?php $d = $logDiff($r['before_json'] ?? '', $r['after_json'] ?? ''); echo $d !== '' ? $d : '<span style="color:#bbb">—</span>'; ?></td>
             </tr>
         <?php endforeach; endif; ?>
     </table></div>

@@ -22,7 +22,8 @@ if ($act === 'pay' || $act === 'refund') {
             'no'       => (string)$ct['no'],
             'amount'   => (float)$ct['amount'],
             'lesson'   => (int)$ct['total_lesson'],
-            'paid'     => (float)$pd['net'],
+            'paid'     => (float)$pd['net'],      // 展示用「已收」= 实收净额（真实到手）
+            'paidGross'=> (float)$pd['pay'],      // 待收计算用缴费合计（退费不回补，避免引导重复收款）
             'paidLes'  => (int)$pd['lessons'],
         ];
         if ($presetContract === (int)$ct['id']) { $presetStudent = (int)$ct['student_id']; }
@@ -33,6 +34,7 @@ if ($act === 'pay' || $act === 'refund') {
 <?= msg_html('admin.finance') ?>
         <form action="<?= site_url('admin/finance_do.php') ?>" method="post" onsubmit="return checkFin()">
             <?= csrf_field() ?>
+            <input type="hidden" name="form_nonce" value="<?= form_nonce_issue('finance') ?>">
             <input type="hidden" name="act" value="<?= $act ?>">
             <div class="form-row">
                 <label>学员</label>
@@ -50,7 +52,7 @@ if ($act === 'pay' || $act === 'refund') {
                     <?php foreach ($ctList as $ct): ?>
                         <option value="<?= $ct['id'] ?>" data-sid="<?= $ct['sid'] ?>"
                                 data-amount="<?= $ct['amount'] ?>" data-lesson="<?= $ct['lesson'] ?>"
-                                data-due="<?= max(0, round($ct['amount'] - $ct['paid'], 2)) ?>"
+                                data-due="<?= max(0, round($ct['amount'] - $ct['paidGross'], 2)) ?>"
                                 data-due-les="<?= max(0, $ct['lesson'] - $ct['paidLes']) ?>"
                                 <?= $presetContract===$ct['id']?'selected':'' ?>><?= xclean($ct['no']) ?>（合同 ¥<?= number_format($ct['amount'],0) ?> / <?= $ct['lesson'] ?>课时，已收 ¥<?= number_format($ct['paid'],0) ?>）</option>
                     <?php endforeach; ?>
@@ -307,9 +309,9 @@ $arrears = $pdo->query("SELECT id, name, phone, remain_lesson FROM student WHERE
 <div class="card">
     <h2>财务记录明细<?= $typeFilter !== '' ? '（仅' . xclean($typeFilter) . '）' : '' ?><?php if ($typeFilter !== ''): ?> <a class="more" href="<?= site_url('admin/finance.php?month=' . $monthGet) ?>">查看全部类型 ›</a><?php endif; ?></h2>
     <div class="table-wrap"><table class="grid">
-        <tr><th>ID</th><th>时间</th><th>学员</th><th>类型</th><th>方式</th><th>金额</th><th>课时</th><th>关联合同</th><th>操作人</th><th>备注</th></tr>
+        <tr><th>ID</th><th>时间</th><th>学员</th><th>类型</th><th>方式</th><th>金额</th><th>课时</th><th>关联合同</th><th>操作人</th><th>备注</th><th>凭证</th></tr>
         <?php if (!$list): ?>
-            <tr><td colspan="10" style="color:#999;text-align:center">本月无记录</td></tr>
+            <tr><td colspan="11" style="color:#999;text-align:center">本月无记录</td></tr>
         <?php else: foreach ($list as $r): ?>
             <tr>
                 <td><?= (int)$r['id'] ?></td>
@@ -322,6 +324,7 @@ $arrears = $pdo->query("SELECT id, name, phone, remain_lesson FROM student WHERE
                 <td><?php if (!empty($r['ct_no'])): ?><a href="<?= site_url('admin/contract_view.php?id=' . (int)$r['contract_id']) ?>"><?= xclean($r['ct_no']) ?></a><?php else: ?><span style="color:#999">散单</span><?php endif; ?></td>
                 <td><?= xclean($r['created_by']) ?></td>
                 <td><?= xclean($r['remark']) ?></td>
+                <td><a class="btn small gray" href="<?= site_url('admin/print.php?type=receipt&id=' . (int)$r['id']) ?>" target="_blank">打印凭证</a></td>
             </tr>
         <?php endforeach; endif; ?>
     </table></div>

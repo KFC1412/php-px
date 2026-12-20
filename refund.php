@@ -11,7 +11,7 @@ require __DIR__ . '/header.php';
 $L = legal_info();
 $courses = [];
 try {
-    $courses = db()->query("SELECT name, type, price, desc FROM course ORDER BY price ASC, id ASC")->fetchAll();
+    $courses = db()->query("SELECT name, type, price, desc FROM course WHERE IFNULL(deleted_at,'') = '' ORDER BY price ASC, id ASC")->fetchAll();
 } catch (Throwable $e) { $courses = []; }
 ?>
 <div class="card">

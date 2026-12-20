@@ -63,7 +63,7 @@ foreach ($rows as $r) $cfg[$r['skey']] = $r;
     </form>
 </div>
 
-<div class="card">
+<div class="card" id="legal">
     <h2>资质与合规公示（四川·成都）</h2>
     <div class="msg info">
         这几项会同时出现在<strong>合同正文、用户服务协议、收费与退费公示、页脚公示</strong>四处，改这里就行，不必再逐个页面改。

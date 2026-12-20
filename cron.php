@@ -14,6 +14,7 @@
 // 支持的任务（?job=）：
 //   maintain  数据库 ANALYZE + 备份 + 轮换   建议每天 1 次（&vacuum=1 每周一次）
 //   alert     合同到期/课时不足/待签署提醒   建议每天 1-2 次（当天同类型自动去重）
+//   remind    课前提醒（给明天有课的学员）    建议每天上午 1 次（当天同课节自动去重）
 //   sync      同步队列推送                   建议每 5-30 分钟（未开启同步则空跑）
 //
 // 配置完成后，把本页 URL 填进外部 cron 服务即可，例如：
@@ -40,6 +41,7 @@ $jobs = [
     'maintain'         => ['gap' => 43200, 'desc' => '数据库维护 + 备份轮换（建议每天 1 次）'],
     'maintain_vacuum'  => ['gap' => 604800, 'desc' => '数据库维护 + 备份 + VACUUM 回收空间（建议每周日 1 次）'],
     'alert'            => ['gap' => 21600, 'desc' => '合同/课时提醒扫描（建议每天 1-2 次）'],
+    'remind'           => ['gap' => 21600, 'desc' => '课前提醒：给明天有课的学员发站内通知+邮件（建议每天上午 1 次）'],
     'sync'             => ['gap' => 300,   'desc' => '同步队列推送（建议每 5-30 分钟）'],
 ];
 
@@ -119,7 +121,7 @@ if (!$keyOk) {
 $job = preg_replace('/[^a-z_]/', '', (string)($_GET['job'] ?? ''));
 if (!isset($jobs[$job])) {
     http_response_code(400);
-    echo "Unknown job，可选：maintain / alert / sync\n";
+    echo "Unknown job，可选：maintain / alert / remind / sync\n";
     exit;
 }
 
@@ -149,6 +151,8 @@ if ($job === 'maintain' || $job === 'maintain_vacuum') {
     require __DIR__ . '/cron/maintain.php';
 } elseif ($job === 'alert') {
     require __DIR__ . '/cron/contract_alert.php';
+} elseif ($job === 'remind') {
+    require __DIR__ . '/cron/remind.php';
 } else {
     require __DIR__ . '/cron/sync_flush.php';
 }

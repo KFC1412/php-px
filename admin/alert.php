@@ -175,4 +175,74 @@ require_once __DIR__ . '/header.php';
         </script>
     <?php endif; ?>
 </div>
+
+<?php
+// ---------- 停课学员清单（v13）：已办理退费、且退费后没再排过课 ----------
+// 与上面的「久未上课」不同：那边是还在册但没来，这边是「钱退了、人走了」。
+// 用途很直接——想知道人为什么走，看这一列原因标签；想挽回，就在 30 天内打一次电话。
+$stopFrom = date('Y-m-d H:i:s', strtotime('-12 month'));
+$st = $pdo->prepare("SELECT ra.id, ra.student_id, ra.cause, ra.reason, ra.amount, ra.audit_at,
+                            s.name, s.phone, s.remain_lesson, s.status AS stu_status
+                     FROM refund_apply ra
+                     JOIN student s ON s.id = ra.student_id
+                     WHERE ra.status = 1 AND ra.audit_at >= ?
+                     ORDER BY ra.audit_at DESC LIMIT 200");
+$st->execute([$stopFrom]);
+$refunded = $st->fetchAll(PDO::FETCH_ASSOC);
+
+$stopRows = [];
+foreach ($refunded as $r) {
+    $sid2 = (int)$r['student_id'];
+    // 退费之后是否还有待上/上课中的排课（有 = 还在上课，不算停课）
+    $q = $pdo->prepare("SELECT COUNT(*) FROM schedule
+                        WHERE status IN (0,4) AND IFNULL(deleted_at,'')=''
+                          AND (student_id=? OR (',' || REPLACE(student_ids,' ','') || ',') LIKE ?)");
+    $q->execute([$sid2, '%,' . $sid2 . ',%']);
+    if ((int)$q->fetchColumn() > 0) continue;
+    $q = $pdo->prepare("SELECT MAX(start_time) FROM schedule
+                        WHERE status=1 AND (student_id=? OR (',' || REPLACE(student_ids,' ','') || ',') LIKE ?)");
+    $q->execute([$sid2, '%,' . $sid2 . ',%']);
+    $r['last_lesson'] = (string)($q->fetchColumn() ?: '');
+    $stopRows[] = $r;
+}
+$causeCnt = [];
+foreach ($stopRows as $r) {
+    $k = (string)$r['cause'] !== '' ? (string)$r['cause'] : '未标注';
+    $causeCnt[$k] = (int)($causeCnt[$k] ?? 0) + 1;
+}
+arsort($causeCnt);
+?>
+<div class="card">
+    <h2>停课学员（已退费且退费后无新排课）<span style="font-size:13px;font-weight:normal;color:#888">　近 12 个月，<?= count($stopRows) ?> 人</span></h2>
+    <?php if ($causeCnt): ?>
+        <div style="margin-bottom:10px;font-size:13px">
+            <b>原因分布：</b>
+            <?php foreach ($causeCnt as $k => $n): ?>
+                <span class="badge gray" style="margin-right:6px"><?= xclean($k) ?> <?= $n ?></span>
+            <?php endforeach; ?>
+        </div>
+    <?php endif; ?>
+    <div class="table-wrap"><table class="grid">
+        <tr><th>退费时间</th><th>学员</th><th>原因标签</th><th>申请说明</th><th>退费金额</th><th>最后上课日</th><th>剩余课时</th><th>操作</th></tr>
+        <?php if (!$stopRows): ?>
+            <tr><td colspan="8" style="color:#999;text-align:center">近 12 个月没有停课学员</td></tr>
+        <?php else: foreach ($stopRows as $r): ?>
+            <tr>
+                <td><?= xclean(mb_substr((string)$r['audit_at'], 0, 10)) ?></td>
+                <td><a href="<?= site_url('admin/student.php?act=view&id=' . (int)$r['student_id']) ?>"><?= xclean((string)$r['name']) ?></a>
+                    <br><span style="font-size:12px;color:#999"><?= xclean((string)$r['phone']) ?></span></td>
+                <td><?= (string)$r['cause'] !== '' ? '<span class="badge orange">' . xclean((string)$r['cause']) . '</span>' : '<span class="badge gray">未标注</span>' ?></td>
+                <td style="max-width:200px;font-size:13px;color:#555"><?= xclean((string)$r['reason']) ?></td>
+                <td class="hl-red">¥<?= number_format((float)$r['amount'], 2) ?></td>
+                <td><?= $r['last_lesson'] !== '' ? xclean(mb_substr($r['last_lesson'], 0, 10)) : '<span style="color:#999">从未上课</span>' ?></td>
+                <td><?= (int)$r['remain_lesson'] ?></td>
+                <td><a class="btn small gray" href="<?= site_url('admin/finance.php?act=pay&student_id=' . (int)$r['student_id']) ?>">挽回：录缴费</a></td>
+            </tr>
+        <?php endforeach; endif; ?>
+    </table></div>
+    <div style="color:#888;font-size:12px;margin-top:6px">
+        口径：近 12 个月状态为「已退款」的申请，且该学员当前没有「待上课 / 上课中」的排课。
+        原因标签来自退费申请提交时选择的选项；没填的历史申请显示「未标注」，这类数据对归因没有帮助，建议后续都填。
+    </div>
+</div>
 <?php require __DIR__ . '/footer.php'; ?>

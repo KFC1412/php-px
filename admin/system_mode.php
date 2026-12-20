@@ -35,11 +35,7 @@ $msg = $_GET['msg'] ?? '';
   .btn-gray-sm { background:#f2f3f5 !important; color:#1f2329 !important; padding:8px 18px; border:none; border-radius:8px; font-size:13px; cursor:pointer; text-decoration:none; display:inline-block; }
 </style>
 
-<?php if ($msg === 'ok'): ?>
-  <div class="alert alert-success">设置已保存</div>
-<?php elseif ($msg === 'err'): ?>
-  <div class="alert alert-danger">保存失败，请重试</div>
-<?php endif; ?>
+<?= msg_html('admin.system_mode') ?>
 
 <div class="mode-card">
   <h3>维护模式</h3>
@@ -100,6 +96,30 @@ $msg = $_GET['msg'] ?? '';
   <?php if ($maintenanceOn): ?>
     <div class="warn-box">注意：维护模式当前生效中。请确认管理员账号可正常登录，以免把自己锁在门外。定时任务（cron）不受影响。</div>
   <?php endif; ?>
+</div>
+
+<div class="mode-card">
+  <h3>维护页文案自定义</h3>
+  <p class="desc">自定义访客在维护期间看到的页面标题与正文。<b>留空 = 使用系统默认文案</b>。正文支持 <code>{site}</code> 占位符，显示时会替换为站点名称。</p>
+  <form method="post" action="<?= site_url('admin/system_mode_do.php') ?>">
+    <?= csrf_field() ?>
+    <input type="hidden" name="mode" value="maintenance_text">
+    <div style="margin-bottom:12px">
+      <label style="font-size:13px;display:block;margin-bottom:6px">页面标题（≤50 字，默认「系统维护中」）</label>
+      <input type="text" name="title" maxlength="50" value="<?= xclean(site_config('maintenance_title')) ?>"
+             placeholder="系统维护中" style="width:100%;max-width:420px;padding:7px 10px;border:1px solid #d9dce0;border-radius:8px">
+    </div>
+    <div style="margin-bottom:12px">
+      <label style="font-size:13px;display:block;margin-bottom:6px">页面正文（≤500 字，支持 {site} 占位符）</label>
+      <textarea name="message" maxlength="500" rows="3"
+                placeholder="默认：{site}正在进行系统升级维护，暂时无法访问，请稍后再来。"
+                style="width:100%;max-width:640px;padding:7px 10px;border:1px solid #d9dce0;border-radius:8px;resize:vertical"><?= xclean(site_config('maintenance_message')) ?></textarea>
+    </div>
+    <div class="mode-row">
+      <button type="submit" class="btn-gray-sm">保存文案</button>
+      <span class="dbm-note" style="font-size:12px;color:#8a9099">保存后立即生效（维护页每次访问实时读取）；两项都留空保存即恢复默认</span>
+    </div>
+  </form>
 </div>
 
 <?php require_once __DIR__ . '/footer.php'; ?>

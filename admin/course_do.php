@@ -15,8 +15,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && v_get('act', '', false) === 'del') {
             // 这里采取：仅记录日志，禁止删除，提示用户
             header('Location: ' . site_url('admin/course.php?msg=err'));
         } else {
-            $pdo->prepare("DELETE FROM course WHERE id=?")->execute([$id]);
-            log_operation('课程删除', '课程ID=' . $id);
+            require_once __DIR__ . '/../lib/trash.php';
+            trash_delete($pdo, 'course', $id, '课程');
+            log_operation('课程删除', '课程ID=' . $id . ' 已移入回收站');
             header('Location: ' . site_url('admin/course.php?msg=delok'));
         }
     }

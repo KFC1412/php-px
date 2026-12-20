@@ -39,9 +39,22 @@ $status  = v_in(v_post('status'), ['0', '1']) ? (int)v_post('status') : 1;
 $content = v_post('content');
 
 if (!v_all([v_len($name, 2, 50), v_len($version, 1, 20), v_len($content, 50, 20000)])) {
-    header('Location: ' . site_url('admin/contract_template.php?msg=err'));
+    header('Location: ' . site_url('admin/contract_template.php?act=' . ($id > 0 ? 'edit&id=' . $id : 'new') . '&msg=err'));
     exit;
 }
+
+// 变量体检（v13）：有无法识别的占位符就拒绝保存。
+// 因为 contract_render() 遇到不认识的变量会静默替换成空串，
+// 一个字母写错，合同正文就少一句话，而合同会直接发给家长签。
+$lint = contract_template_lint($content);
+if ($lint['unknown']) {
+    $_SESSION['tpl_draft'] = ['name' => $name, 'version' => $version, 'content' => $content];
+    log_operation('合同模板变量校验', '模板 ' . $name . ' ' . $version . ' 发现未识别占位符：'
+        . implode('、', array_column($lint['unknown'], 'raw')));
+    header('Location: ' . site_url('admin/contract_template.php?act=' . ($id > 0 ? 'edit&id=' . $id : 'new') . '&msg=badvar'));
+    exit;
+}
+
 $now = date('Y-m-d H:i:s');
 
 try {

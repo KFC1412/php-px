@@ -2476,6 +2476,7 @@ var qrcode = function() {
             //    正好卡在「模糊÷模块」硬墙之下；把码铺满整屏后模块像素直接翻数倍。
             //    纯 CSS 实现（.qr-mask.qr-full），不依赖任何库。
             + '<button type="button" class="small" id="qr-btn-full">放大全屏</button>'
+            + '<button type="button" class="small gray" onclick="qrCode.toggleInvert()">反色</button>'
             + '<button type="button" class="small gray" id="qr-btn-save">保存图片</button>'
             + '<button type="button" class="small gray" onclick="qrCode.closeModal()">关闭</button>'
             + '</div>'
@@ -2539,6 +2540,15 @@ var qrcode = function() {
         if (b) { b.innerText = '放大全屏'; }
     }
 
+    /** 反色切换：部分手机摄像头对「黑底白码」识别更好。
+     *  用 CSS filter 反转二维码图片，不改变码矩阵本身（解码结果一致）。 */
+    function toggleInvert() {
+        var bd = document.getElementById('qr-box-bd');
+        if (!bd) return;
+        var img = bd.querySelector('.qr-img');
+        if (img) img.classList.toggle('qr-invert');
+    }
+
     global.qrCode = {
         ready: true,
         svg: svgTag,
@@ -2547,6 +2557,7 @@ var qrcode = function() {
         modal: modal,
         closeModal: closeModal,
         toggleFull: toggleFull,
+        toggleInvert: toggleInvert,
         download: download
     };
 })(window);

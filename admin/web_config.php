@@ -307,7 +307,7 @@ if ($act === 'add' || $act === 'edit') {
 }
 
 // 列表
-$list = $pdo->query("SELECT * FROM web_content ORDER BY type ASC, sort ASC, id ASC")->fetchAll();
+$list = $pdo->query("SELECT * FROM web_content WHERE IFNULL(deleted_at,'') = '' ORDER BY type ASC, sort ASC, id ASC")->fetchAll();
 $today = date('Y-m-d H:i:s');
 // 各内容的附件数（列表里提示）
 $fcount = [];

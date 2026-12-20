@@ -85,13 +85,18 @@ if ($act === 'end') {
         exit;
     }
     log_operation('教练结束上课', '排课ID=' . $id . ' 教练=' . $cch['name'] . ' 学员=' . $peopleTxt . ' 扣课时' . count($chargeList) . '名 已请假免扣' . count($leaveIds) . '名');
+    // 生成课后点评占位（请假的学员没上课，不生成），并直接跳到点评页提醒教练填写
+    require_once __DIR__ . '/../lib/review.php';
+    $rvN = review_ensure_for_schedule($pdo, $id, $chargeList, (int)$cch['id'], '教练:' . $cch['name']);
     foreach ($chargeList as $sid) {
         notice_to_student($sid, '课程已完成', '您的排课（' . $sc['start_time'] . '）已由教练 ' . $cch['name'] . ' 结束，扣减1课时。');
     }
     foreach ($leaveIds as $sid) {
         notice_to_student($sid, '课程已完成（已请假免扣）', '您的排课（' . $sc['start_time'] . '）已由教练 ' . $cch['name'] . ' 结束。您已获准请假，本次不消耗课时。');
     }
-    header('Location: ' . site_url('coach/my_schedule.php?msg=endok'));
+    // 有要填的点评就直接落到点评页，省一次点击（教练结束后紧接着就是写点评）
+    $back = $rvN > 0 ? 'coach/review.php?msg=needreview' : 'coach/my_schedule.php?msg=endok';
+    header('Location: ' . site_url($back));
     exit;
 }
 

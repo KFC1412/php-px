@@ -120,7 +120,7 @@
      * 判定规则：
      *   1) 空 / 超长 / javascript:·data: 等协议 → 直接拒；
      *   2) 路径必须是 student/sign_in.php（接受绝对 URL、以 / 开头的路径、相对路径）；
-     *   3) sid 必须是正整数，t 必须是 16~64 位十六进制（长度放宽，真伪交给服务端 HMAC 判定）；
+     *   3) sid 必须是正整数，t 必须是 12~64 位十六进制（12 位=48bit 熵，真伪交给服务端 HMAC 判定）；
      *   4) 最终 URL **一律用本站 base 重新拼**，只带 sid 与 t，丢掉扫码内容里的其它参数。
      */
     function parseSignText(raw, cfg) {
@@ -148,7 +148,7 @@
         var sidStr = String(params.sid === undefined ? '' : params.sid);
         if (!/^\d{1,9}$/.test(sidStr) || parseInt(sidStr, 10) <= 0) return bad('nosid');
         var token = String(params.t === undefined ? '' : params.t).toLowerCase();
-        if (!/^[0-9a-f]{16,64}$/.test(token)) return bad('notoken');
+        if (!/^[0-9a-f]{12,64}$/.test(token)) return bad('notoken');
 
         return {
             ok: true,
@@ -517,10 +517,36 @@
         } else { fin(true); }
     }
 
+    /** 点击取景区触发「单次对焦」——连续对焦(continuous)锁远时，点一下能重新对到近处屏幕。
+     *  任何一步失败都静默忽略，绝不影响扫码本身。 */
+    function focusOnTap() {
+        var trk = st.track;
+        if (!trk || typeof trk.applyConstraints !== 'function') return;
+        var done = function () {
+            try { var p = trk.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); if (p && p['catch']) p['catch'](function () {}); } catch (e) {}
+        };
+        try {
+            // 先切 manual 打断当前连续对焦，再切回 auto 触发一次重新对焦
+            var p = trk.applyConstraints({ advanced: [{ focusMode: 'manual' }] });
+            var go = function () {
+                var p2 = trk.applyConstraints({ advanced: [{ focusMode: 'auto' }] });
+                if (p2 && typeof p2.then === 'function') p2.then(done, done); else done();
+            };
+            if (p && typeof p.then === 'function') p.then(go, go); else go();
+        } catch (e) { /* 设备不支持，忽略 */ }
+    }
+
     function attach(stream) {
         st.pending = false;
         st.stream = stream;
         applyFocus(stream);
+        // 点击取景区重新对焦（只绑一次，重复 attach 不会叠加）
+        var vForTap = st.video;
+        if (vForTap && !st.tapBound) {
+            st.tapBound = true;
+            vForTap.addEventListener('click', focusOnTap);
+            vForTap.addEventListener('touchend', function (e) { focusOnTap(); }, { passive: true });
+        }
         // 补光（后置闪光灯）：晚上/体育馆光线暗时，噪点与反光是识别率的主要杀手。
         // ⚠️ **只有设备真的支持**（getCapabilities().torch === true）才让页面把按钮露出来 ——
         //    否则用户会反复点一个永远没反应的按钮，又多一条「这功能是坏的」投诉。

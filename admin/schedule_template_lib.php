@@ -103,6 +103,7 @@ function stpl_generate(PDO $pdo, array $tpl, string $month, bool $skipPast = tru
     $courseId = (int)($tpl['course_id'] ?? 0);
     $coachIds = sched_id_list($tpl, 'coach_ids', 'coach_id');
     $stuIds   = sched_id_list($tpl, 'student_ids', 'student_id');
+    $classId  = (int)($tpl['class_id'] ?? 0);   // 班级课标记（成员已在 stuIds 中）
     if ($tplId <= 0 || !$coachIds || !$stuIds || $courtId <= 0 || $courseId <= 0) return $res;
 
     $coachId   = $coachIds[0];
@@ -117,8 +118,8 @@ function stpl_generate(PDO $pdo, array $tpl, string $month, bool $skipPast = tru
     $res['total'] = count($dates);
 
     $ins = $pdo->prepare(
-        "INSERT INTO schedule(student_id,coach_id,student_ids,coach_ids,template_id,court_id,course_id,start_time,end_time,status,remark,created_at,updated_at)
-         VALUES(?,?,?,?,?,?,?,?,?,0,?,?,?)"
+        "INSERT INTO schedule(student_id,coach_id,student_ids,coach_ids,class_id,template_id,court_id,course_id,start_time,end_time,status,remark,created_at,updated_at)
+         VALUES(?,?,?,?,?,?,?,?,?,?,0,?,?,?)"
     );
 
     $pdo->beginTransaction();
@@ -139,7 +140,7 @@ function stpl_generate(PDO $pdo, array $tpl, string $month, bool $skipPast = tru
                 $res['failed'][] = ['date' => $d['date'], 'reason' => sched_conflict_text($conf)];
                 continue;
             }
-            $ins->execute([$studentId, $coachId, $stuCsv, $coachCsv, $tplId, $courtId, $courseId, $d['start'], $d['end'], $remark, $now, $now]);
+            $ins->execute([$studentId, $coachId, $stuCsv, $coachCsv, $classId, $tplId, $courtId, $courseId, $d['start'], $d['end'], $remark, $now, $now]);
             $res['created_ids'][] = (int)$pdo->lastInsertId();
             $res['created']++;
         }

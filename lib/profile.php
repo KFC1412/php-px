@@ -318,3 +318,20 @@ function email_text($v): string {
     $s = trim((string)$v);
     return $s !== '' ? $s : '—';
 }
+
+/** 学员来源渠道枚举（v14）：固定下拉 + 「未登记」，报表按此归集 */
+function stu_sources(): array {
+    return ['老生转介绍', '朋友推荐', '地推活动', '线上广告', '公众号/朋友圈', '路过到店', '体验课成交', '其他'];
+}
+
+/** 表单片段：学员来源渠道下拉（后台学员新增/编辑/批量导入共用）。 */
+function source_select_html(array $row, string $label = '来源渠道'): string {
+    $cur = trim((string)($row['source'] ?? ''));
+    $html = '<div class="form-row"><label>' . xclean($label) . '</label><div class="ctrl"><select name="source">';
+    $html .= '<option value="">未登记</option>';
+    foreach (stu_sources() as $s) {
+        $html .= '<option value="' . xclean($s) . '"' . ($cur === $s ? ' selected' : '') . '>' . xclean($s) . '</option>';
+    }
+    $html .= '</select><div class="hint">方便在「经营报表 → 学员来源渠道」里看各渠道招了多少人；不确定可留「未登记」</div></div></div>';
+    return $html;
+}

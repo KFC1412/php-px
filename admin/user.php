@@ -10,7 +10,38 @@ $_siteName = site_config('site_name') ?: '羽毛球培训管理系统';
 $pageTitle = '管理员管理';
 require_once __DIR__ . '/header.php';
 
-if ($act === 'add' || $act === 'edit'):
+if ($act === 'del'):
+    $id = (int)($_GET['id'] ?? 0);
+    $st = $pdo->prepare('SELECT username,realname FROM users WHERE id=?');
+    $st->execute([$id]);
+    $target = $st->fetch(PDO::FETCH_ASSOC);
+    if (!$target) { echo msg_raw('管理员不存在', 'err'); require __DIR__ . '/footer.php'; exit; }
+?>
+<div class="card">
+  <h2>确认删除管理员</h2>
+  <div class="msg err" style="margin-bottom:14px">
+    即将删除 <b><?= xclean($target['username']) ?></b>（<?= xclean($target['realname']) ?>），此操作不可撤销。
+  </div>
+  <?php if (($_GET['msg'] ?? '') === 'badpwd'): ?><div class="msg err">操作密码错误，未删除。</div><?php endif; ?>
+  <form method="post" action="<?= site_url('admin/user_do.php') ?>">
+    <?= csrf_field() ?>
+    <input type="hidden" name="act" value="del">
+    <input type="hidden" name="id" value="<?= $id ?>">
+    <div class="form-row">
+      <label>操作密码</label>
+      <div class="ctrl">
+        <input type="password" name="confirm_pwd" maxlength="40" required autocomplete="current-password" placeholder="输入你自己的登录密码">
+        <div style="color:#8a9099;font-size:12px;margin-top:4px">请输入<b>当前登录账号</b>的密码以确认删除</div>
+      </div>
+    </div>
+    <div class="form-row">
+      <label></label>
+      <div class="ctrl"><button type="submit" style="background:#c62828">确认删除</button>
+        <a href="<?= site_url('admin/user.php') ?>" class="btn gray">取消</a></div>
+    </div>
+  </form>
+</div>
+<?php elseif ($act === 'add' || $act === 'edit'):
     $id = (int)($_GET['id'] ?? 0);
     $u = ['username'=>'','realname'=>'','status'=>1,'role'=>'custom','perms'=>''];
     if ($act === 'edit' && $id > 0) {
@@ -28,6 +59,7 @@ if ($act === 'add' || $act === 'edit'):
   <h2><?= $act === 'add' ? '新增管理员' : '编辑管理员：' . xclean($u['username']) ?></h2>
   <?php if ($msg === 'dup'): ?><div class="msg err">该登录账号已被占用</div><?php endif; ?>
   <?php if ($msg === 'err'): ?><div class="msg err">保存失败，请检查输入（用户名2-30字、密码6-20位、姓名不能为空）</div><?php endif; ?>
+  <?php if ($msg === 'badpwd'): ?><div class="msg err">操作密码错误，未做任何更改。请输入<b>你自己的</b>登录密码确认本次敏感操作。</div><?php endif; ?>
   <form method="post" action="<?= site_url('admin/user_do.php') ?>">
     <?= csrf_field() ?>
     <input type="hidden" name="act" value="<?= $act ?>">
@@ -92,6 +124,13 @@ if ($act === 'add' || $act === 'edit'):
       </select></div>
     </div>
     <div class="form-row">
+      <label>操作密码</label>
+      <div class="ctrl">
+        <input type="password" name="confirm_pwd" maxlength="40" required autocomplete="current-password" placeholder="输入你自己的登录密码">
+        <div style="color:#8a9099;font-size:12px;margin-top:4px">敏感操作二次确认：请输入<b>当前登录账号</b>的密码（不是新管理员的密码）</div>
+      </div>
+    </div>
+    <div class="form-row">
       <label></label>
       <div class="ctrl"><button type="submit">保存</button>
         <a href="<?= site_url('admin/user.php') ?>" class="btn gray">返回</a></div>
@@ -106,6 +145,7 @@ if ($act === 'add' || $act === 'edit'):
   <?php if ($m === 'delok'): ?><div class="msg ok">已删除</div><?php endif; ?>
   <?php if ($m === 'nodelete'): ?><div class="msg err">不能删除自己，也不能删除/停用最后一个超级管理员</div><?php endif; ?>
   <?php if ($m === 'lastsuper'): ?><div class="msg err">必须保留至少一名启用的超级管理员</div><?php endif; ?>
+  <?php if ($m === 'badpwd'): ?><div class="msg err">操作密码错误，未做任何更改</div><?php endif; ?>
   <p style="color:#646a73;font-size:13px;margin:0 0 12px">
     共 <?= (int)$pdo->query('SELECT COUNT(*) FROM users')->fetchColumn() ?> 个账号。角色调整后，对方下次请求立即生效，无需重新登录。
   </p>
@@ -144,7 +184,7 @@ if ($act === 'add' || $act === 'edit'):
         <td>
           <a href="<?= site_url('admin/user.php?act=edit&id=' . (int)$r['id']) ?>">编辑</a>
           <?php if ((int)$r['id'] !== (int)$me['id']): ?>
-            · <a href="<?= site_url('admin/user_do.php?act=del&id=' . (int)$r['id'] . '&t=' . csrf_token()) ?>"
+            · <a href="<?= site_url('admin/user.php?act=del&id=' . (int)$r['id']) ?>"
                  onclick="return confirm('确认删除管理员 <?= xclean($r['username']) ?>？此操作不可撤销。')">删除</a>
           <?php endif; ?>
         </td>

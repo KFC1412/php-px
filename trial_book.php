@@ -3,7 +3,7 @@
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/lib/qr.php';   // 本地二维码（离线生成）
 $pdo = db();
-$courses = $pdo->query("SELECT id,name FROM course ORDER BY id ASC")->fetchAll();
+$courses = $pdo->query("SELECT id,name FROM course WHERE IFNULL(deleted_at,'') = '' ORDER BY id ASC")->fetchAll();
 // 从课程页/首页点「预约体验」进来时预选该课程
 $preCourse = (int)($_GET['course_id'] ?? 0);
 

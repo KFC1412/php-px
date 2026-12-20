@@ -10,11 +10,16 @@ $coachId = (int)$cch['id'];
 $sid = (int)($_GET['id'] ?? 0);
 if ($sid <= 0) { echo msg_raw('参数错误', 'err'); require __DIR__ . '/footer.php'; exit; }
 
-// 查学员基本信息
-$stmt = $pdo->prepare("SELECT id, name, phone, remain_lesson, status, gender, birthday, level FROM student WHERE id=?");
+// 查学员基本信息（含健康告知，v13：教练上课前必须能看到病史/过敏）
+$stmt = $pdo->prepare("SELECT id, name, phone, remain_lesson, status, gender, birthday, level, health_note, health_ack_at, health_coach_by, health_coach_at FROM student WHERE id=?");
 $stmt->execute([$sid]);
 $stu = $stmt->fetch();
 if (!$stu) { echo msg_raw('学员不存在', 'err'); require __DIR__ . '/footer.php'; exit; }
+
+// v14：教练健康告知确认留痕后回到本页的结果提示（用会话外的一次性 GET 参数即可）
+$hcMsg = (string)($_GET['hc'] ?? '');
+if ($hcMsg === 'ok')     { echo '<div class="msg ok">已记录：您已阅读并确认该学员的健康告知。</div>'; }
+elseif ($hcMsg === 'err'){ echo '<div class="msg err">确认失败：请确认健康告知有内容，且该学员与您有排课关联。</div>'; }
 
 // 查该学员与当前教练的关联排课（权限隔离：只能看自己关联的，含CSV多值匹配）
 $schedStmt = $pdo->prepare("SELECT s.*, c.name AS course_name, ct.name AS court_name
@@ -82,6 +87,36 @@ $attUnsigned = $attTotal - count($attMap);   // 与您相关但尚无考勤记�
         <tr><th>手机号</th><td><?= contact_link((string)$stu['phone']) ?> <span style="color:#999;font-size:12px">（点击可直接拨打）</span></td></tr>
         <tr><th>剩余课时</th><td class="<?= (int)$stu['remain_lesson']<=5?'hl-red':'hl-green' ?>"><?= (int)$stu['remain_lesson'] ?> <?= (int)$stu['remain_lesson']<=5?'[预警]':'' ?></td></tr>
         <tr><th>账号状态</th><td><?= $stu['status']==1?'<span class="badge green">启用</span>':'<span class="badge red">禁用</span>' ?></td></tr>
+        <?php // 健康告知：有内容就红底醒目提示，没内容也明确写"未填写"，方便教练判断要不要问家长 ?>
+        <tr><th>健康告知</th><td>
+            <?php if (trim((string)($stu['health_note'] ?? '')) !== ''): ?>
+                <div style="background:#fff4f4;border:1px solid #ffcdd2;padding:6px 8px;color:#b71c1c">
+                    <?= nl2br(xclean((string)$stu['health_note'])) ?>
+                </div>
+                <?php if (trim((string)($stu['health_ack_at'] ?? '')) !== ''): ?>
+                    <span class="badge green">监护人已确认 <?= xclean(mb_substr((string)$stu['health_ack_at'], 0, 10)) ?></span>
+                <?php else: ?>
+                    <span class="badge orange">监护人尚未确认（建议上课前口头核实）</span>
+                <?php endif; ?>
+                <?php
+                // v14：教练已阅读并确认（课前安全留痕）——未确认且有内容时给一个确认按钮
+                $hcAt = trim((string)($stu['health_coach_at'] ?? ''));
+                $hcBy = trim((string)($stu['health_coach_by'] ?? ''));
+                if ($hcAt !== ''): ?>
+                    <span class="badge green">教练已确认 <?= xclean(mb_substr($hcAt, 0, 16)) ?><?= $hcBy !== '' ? '（' . xclean($hcBy) . '）' : '' ?></span>
+                <?php else: ?>
+                    <form method="post" action="<?= site_url('coach/health_ack_do.php') ?>" style="display:inline;margin-left:6px"
+                          onsubmit="return confirm('确认您已阅读该学员的健康告知，并会在上课时注意相应事项？')">
+                        <?= csrf_field() ?>
+                        <input type="hidden" name="id" value="<?= $sid ?>">
+                        <button type="submit" class="small">我已阅读并确认</button>
+                    </form>
+                    <span class="badge gray">教练尚未确认</span>
+                <?php endif; ?>
+            <?php else: ?>
+                <span style="color:#999">未填写（无既往病史/过敏/不宜剧烈运动情况）</span>
+            <?php endif; ?>
+        </td></tr>
         <tr><th>考勤情况</th><td>
             <?php if ($attTotal === 0): ?>
                 <span style="color:#999">暂无与您相关的排课，无法统计考勤</span>

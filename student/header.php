@@ -9,8 +9,11 @@ $nav = [
     'index.php'      => '中心首页',
     'scan.php'       => '扫一扫',
     'my_schedule.php'=> '我的课表',
+    'makeup.php'     => '申请补课',
     'my_finance.php' => '缴费记录',
+    'my_statement.php' => '对账单',
     'my_contract.php'=> '我的合同',
+    'my_eval.php'    => '成长档案',
     'my_notice.php'  => '站内通知',
     'profile.php'    => '个人资料',
 ];

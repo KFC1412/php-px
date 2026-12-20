@@ -1,10 +1,26 @@
 <?php
 // 管理员排课管理 - 列表 + 弹窗新增（多选教练×多选学员） + 批量周期排课 + 修改/取消
 require_once __DIR__ . '/header.php';
+require_once __DIR__ . '/../lib/table_guard.php';
+// 兜底：班级表缺失时按需自愈，避免整页白屏（线上曾出现版本号到位但表缺失）
+if (!table_guard_ensure(['class_group', 'class_member'])) {
+    echo '<div class="card"><h2>排课管理暂不可用</h2><div class="msg err">'
+        . '数据库缺少班级相关数据表且自动修复失败。排课功能需要这些表来提供「从班级选择」能力，请联系管理员确认数据库完整性。</div></div>';
+    require __DIR__ . '/footer.php';
+    exit;
+}
 // 签到方式 / 一键签到 的选项文案与判定都来自 lib/attendance.php（与教练端共用同一份真源）
 require_once __DIR__ . '/../lib/attendance.php';
 $pdo = db();
 $act = $_GET['act'] ?? 'list';
+// v15：班级列表（含成员ID）——供新增/编辑排课弹窗「从班级选择」一键勾选成员
+$classRows = $pdo->query("SELECT g.id,g.name,
+    (SELECT GROUP_CONCAT(m.student_id) FROM class_member m WHERE m.class_id=g.id) mids
+    FROM class_group g WHERE g.deleted_at='' AND g.status=1 ORDER BY g.name ASC")->fetchAll(PDO::FETCH_ASSOC);
+$classMap = [];
+foreach ($classRows as $cr) {
+    $classMap[(int)$cr['id']] = ['name' => $cr['name'], 'ids' => array_values(array_filter(array_map('intval', explode(',', (string)$cr['mids'])), fn($x) => $x > 0))];
+}
 $cd  = trim((string)($_GET['cd'] ?? ''));   // 冲突/跳过详情（由 schedule_do.php 回传，URL 编码）
 if (mb_strlen($cd) > 600) $cd = mb_substr($cd, 0, 600) . '…';
 // 4=上课中（教练端"开始上课"后进入，"结束上课"后转为已上完）
@@ -40,15 +56,16 @@ if ($makeupLeave > 0) {
 if ($act === 'edit') {
     $id = (int)($_GET['id'] ?? 0);
     $students = $pdo->query("SELECT id,name,phone,remain_lesson,level FROM student WHERE status=1 ORDER BY name ASC")->fetchAll();
-    $coaches = $pdo->query("SELECT id,name,job_type FROM coach WHERE status=1 ORDER BY name ASC")->fetchAll();
-    $courts = $pdo->query("SELECT id,name FROM court WHERE status=1 ORDER BY name ASC")->fetchAll();
-    $courses = $pdo->query("SELECT id,name,type,price FROM course ORDER BY name ASC")->fetchAll();
+    $coaches = $pdo->query("SELECT id,name,job_type FROM coach WHERE status=1 AND IFNULL(deleted_at,'') = '' ORDER BY name ASC")->fetchAll();
+    $courts = $pdo->query("SELECT id,name FROM court WHERE status=1 AND IFNULL(deleted_at,'') = '' ORDER BY name ASC")->fetchAll();
+    $courses = $pdo->query("SELECT id,name,type,price FROM course WHERE IFNULL(deleted_at,'') = '' ORDER BY name ASC")->fetchAll();
 
     $sc = ['id'=>0,'student_id'=>$presetStudent,'coach_id'=>'','court_id'=>'','course_id'=>'',
            'start_time'=>date('Y-m-d 09:00:00'),'end_time'=>date('Y-m-d 10:00:00'),
            'status'=>0,'remark'=>''];
     $editStudentIds = $presetStudent > 0 ? [$presetStudent] : [];
     $editCoachIds = [];
+    $editClassId = 0;
     if ($id > 0) {
         $stmt = $pdo->prepare("SELECT * FROM schedule WHERE id=?");
         $stmt->execute([$id]);
@@ -57,6 +74,7 @@ if ($act === 'edit') {
             $sc = $row;
             $editStudentIds = sched_id_list($row, 'student_ids', 'student_id');
             $editCoachIds   = sched_id_list($row, 'coach_ids', 'coach_id');
+            $editClassId    = (int)($row['class_id'] ?? 0);
         }
     }
     ?>
@@ -73,6 +91,17 @@ if ($act === 'edit') {
             <div class="form-row">
                 <label>学员（可多选）</label>
                 <div class="ctrl">
+                    <div style="margin-bottom:8px;padding:6px 8px;background:#eef6ff;border:1px solid #cfe0f5;border-radius:6px">
+                        <label style="font-weight:normal;margin:0 8px 0 0">从班级选择：</label>
+                        <select onchange="applyClass(this, 'stuList')" style="max-width:220px">
+                            <option value="0">— 手动勾选学员 —</option>
+<?php foreach ($classMap as $cid => $cm): ?>
+                            <option value="<?= $cid ?>" <?= $editClassId === (int)$cid ? 'selected' : '' ?>><?= xclean($cm['name']) ?>（<?= count($cm['ids']) ?>人）</option>
+<?php endforeach; ?>
+                        </select>
+                        <input type="hidden" name="class_id" id="class_id_edit" value="<?= (int)$editClassId ?>">
+                        <span style="color:#5a7fa8;font-size:12px">选班级后自动勾选全部成员，仍可手动增删</span>
+                    </div>
                     <input type="text" placeholder="搜索姓名/手机号" oninput="filterPick('stuList', this.value)" style="width:100%;margin-bottom:4px">
                     <div id="stuList" style="max-height:150px;overflow-y:auto;border:1px solid #ddd;padding:4px;background:#fafafa">
                         <?php foreach ($students as $s): ?>
@@ -154,6 +183,24 @@ if ($act === 'edit') {
         </form>
     </div>
     <script>
+// 班级成员映射（服务端注入）：选班级时一键勾选成员
+window.CLASS_MAP = <?= json_encode($classMap, JSON_UNESCAPED_UNICODE) ?>;
+// 班级一键选人：勾选该班全部成员，并记下 class_id（选「手动」则清空勾选与 class_id）
+function applyClass(sel, listId) {
+    var cid = parseInt(sel.value, 10) || 0;
+    var box = sel.parentNode.querySelector('input[name="class_id"]');
+    if (box) box.value = String(cid);
+    var list = document.getElementById(listId);
+    if (!list) return;
+    var checks = list.querySelectorAll('input[type="checkbox"][name="student_id[]"]');
+    var entry = (window.CLASS_MAP && window.CLASS_MAP[cid]) || null;
+    var ids = (entry && entry.ids) || [];   // CLASS_MAP[cid] 是 {name, ids} 对象，取 .ids 才是成员数组
+    for (var i = 0; i < checks.length; i++) {
+        checks[i].checked = cid > 0 ? (ids.indexOf(parseInt(checks[i].value, 10)) !== -1) : false;
+    }
+    if (typeof updatePreview === 'function') updatePreview();
+}
+
     function filterPick(listId, kw) {
         kw = String(kw || '').trim().toLowerCase();
         var items = document.querySelectorAll('#' + listId + ' .pick-item');
@@ -236,8 +283,8 @@ $attCnts = att_counts($pdo, array_column($list, 'id'));
 
 // 筛选下拉 + 弹窗多选列表共用（带剩余课时/级别，方便排课时参考与区分重名学员）
 $students = $pdo->query("SELECT id,name,phone,remain_lesson,level FROM student WHERE status=1 ORDER BY name ASC")->fetchAll();
-$coaches = $pdo->query("SELECT id,name,job_type FROM coach WHERE status=1 ORDER BY name ASC")->fetchAll();
-$courses = $pdo->query("SELECT id,name FROM course ORDER BY id ASC")->fetchAll();
+$coaches = $pdo->query("SELECT id,name,job_type FROM coach WHERE status=1 AND IFNULL(deleted_at,'') = '' ORDER BY name ASC")->fetchAll();
+$courses = $pdo->query("SELECT id,name FROM course WHERE IFNULL(deleted_at,'') = '' ORDER BY id ASC")->fetchAll();
 
 // 当前生效的筛选摘要（用于提示"你正在看的是筛选后的结果"，并给一键清除）
 $filterTips = [];
@@ -255,7 +302,11 @@ $hasFilter = (bool)$filterTips;
     <?php if ($cd !== ''): ?>
         <div class="msg warn">具体原因：<?= xclean($cd) ?></div>
     <?php endif; ?>
-    <div class="btnbar"><button type="button" onclick="openAddModal()">新增排课</button></div>
+    <div class="btnbar">
+        <button type="button" onclick="openAddModal()">新增排课</button>
+        <a class="btn gray small" href="<?= site_url('admin/schedule_shift.php') ?>" title="节假日停课/整体延期：一次移动一批排课">批量顺延</a>
+        <a class="btn gray small" href="<?= site_url('admin/coach_avail.php') ?>" title="维护教练可排时段，排课时会高亮空闲时段">教练可排时段</a>
+    </div>
     <?php if ($hasFilter): ?>
         <div class="rel">
             <b>当前筛选：</b><?= xclean(implode(' / ', $filterTips)) ?>（共 <?= count($list) ?> 条）
@@ -330,7 +381,7 @@ $hasFilter = (bool)$filterTips;
     <div class="modal-box">
         <span class="close" onclick="closeAddModal()">×</span>
         <h3>新增排课</h3>
-        <form action="<?= site_url('admin/schedule_do.php') ?>" method="post" onsubmit="return checkSchedule()">
+        <form action="<?= site_url('admin/schedule_do.php') ?>" method="post" onsubmit="return checkSchedule()" data-draft="schedule_add">
             <?= csrf_field() ?>
             <input type="hidden" name="act" value="add">
             <?php if ($makeupLeave > 0): ?>
@@ -345,6 +396,17 @@ $hasFilter = (bool)$filterTips;
             <div class="form-row">
                 <label>学员</label>
                 <div class="ctrl">
+                    <div style="margin-bottom:8px;padding:6px 8px;background:#eef6ff;border:1px solid #cfe0f5;border-radius:6px">
+                        <label style="font-weight:normal;margin:0 8px 0 0">从班级选择：</label>
+                        <select onchange="applyClass(this, 'stuList')" style="max-width:220px">
+                            <option value="0">— 手动勾选学员 —</option>
+<?php foreach ($classMap as $cid => $cm): ?>
+                            <option value="<?= $cid ?>" <?= 0 === (int)$cid ? 'selected' : '' ?>><?= xclean($cm['name']) ?>（<?= count($cm['ids']) ?>人）</option>
+<?php endforeach; ?>
+                        </select>
+                        <input type="hidden" name="class_id" id="class_id_add" value="0">
+                        <span style="color:#5a7fa8;font-size:12px">选班级后自动勾选全部成员，仍可手动增删</span>
+                    </div>
                     <input type="text" placeholder="搜索姓名/手机号" oninput="filterPick('stuList', this.value)" style="width:100%;margin-bottom:4px">
                     <div id="stuList" style="max-height:150px;overflow-y:auto;border:1px solid #ddd;padding:4px;background:#fafafa">
                         <?php foreach ($students as $s): ?>
@@ -376,7 +438,7 @@ $hasFilter = (bool)$filterTips;
                 <label>场地</label>
                 <div class="ctrl"><select name="court_id" id="court_id" required>
                     <option value="">请选择场地</option>
-                    <?php foreach ($pdo->query("SELECT id,name FROM court WHERE status=1 ORDER BY name ASC") as $c): ?>
+                    <?php foreach ($pdo->query("SELECT id,name FROM court WHERE status=1 AND IFNULL(deleted_at,'') = '' ORDER BY name ASC") as $c): ?>
                         <option value="<?= $c['id'] ?>" <?= ($makeupInfo && (int)$makeupInfo['court_id'] === (int)$c['id']) ? 'selected' : '' ?>><?= xclean($c['name']) ?></option>
                     <?php endforeach; ?>
                 </select></div>
@@ -385,7 +447,7 @@ $hasFilter = (bool)$filterTips;
                 <label>课程</label>
                 <div class="ctrl"><select name="course_id" id="course_id" required>
                     <option value="">请选择课程</option>
-                    <?php foreach ($pdo->query("SELECT id,name,type,price FROM course ORDER BY name ASC") as $c): ?>
+                    <?php foreach ($pdo->query("SELECT id,name,type,price FROM course WHERE IFNULL(deleted_at,'') = '' ORDER BY name ASC") as $c): ?>
                         <option value="<?= $c['id'] ?>" <?= ($makeupInfo && (int)$makeupInfo['course_id'] === (int)$c['id']) ? 'selected' : '' ?>><?= xclean($c['name']) ?> (<?= xclean($c['type']) ?> ¥<?= number_format($c['price'],2) ?>)</option>
                     <?php endforeach; ?>
                 </select></div>
@@ -398,6 +460,38 @@ $hasFilter = (bool)$filterTips;
                 <label>结束时间</label>
                 <div class="ctrl"><input type="text" name="end_time" id="end_time" required placeholder="2026-01-01 10:00:00" value="<?= date('Y-m-d 10:00:00') ?>"></div>
             </div>
+            <?php
+            // 教练可排时段速查（v13）：折叠展示，排课选人前先看一眼谁这个时间真的有空
+            $availRows = $pdo->query("SELECT a.*, c.name AS cname FROM coach_avail a
+                                      LEFT JOIN coach c ON c.id = a.coach_id
+                                      WHERE a.kind=1 AND c.status=1
+                                      ORDER BY a.coach_id ASC, a.weekday ASC, a.start_time ASC")->fetchAll(PDO::FETCH_ASSOC);
+            $offRows = $pdo->query("SELECT a.*, c.name AS cname FROM coach_avail a
+                                    LEFT JOIN coach c ON c.id = a.coach_id
+                                    WHERE a.kind=2 AND a.day >= '" . date('Y-m-d') . "'
+                                    ORDER BY a.day ASC LIMIT 30")->fetchAll(PDO::FETCH_ASSOC);
+            ?>
+            <?php if ($availRows || $offRows): ?>
+            <details style="margin:6px 0 10px;font-size:13px">
+                <summary style="cursor:pointer;color:#555">教练可排时段速查（点击展开）</summary>
+                <div style="background:#f7f7f7;border:1px solid #eee;padding:8px;margin-top:6px;max-height:180px;overflow:auto">
+                    <?php
+                    $byCoach = [];
+                    foreach ($availRows as $a) { $byCoach[(string)$a['cname']][] = '周' . (int)$a['weekday'] . ' ' . substr((string)$a['start_time'], 0, 5) . '~' . substr((string)$a['end_time'], 0, 5); }
+                    foreach ($byCoach as $nm => $list): ?>
+                        <div><b><?= xclean($nm) ?></b>：<?= xclean(implode('、', $list)) ?></div>
+                    <?php endforeach; ?>
+                    <?php if ($offRows): ?>
+                        <div style="margin-top:6px;color:#c62828"><b>近期不可排：</b>
+                            <?php foreach ($offRows as $o): ?>
+                                <?= xclean((string)$o['cname']) ?> <?= xclean(substr((string)$o['day'], 5)) ?><?= (string)$o['note'] !== '' ? '(' . xclean((string)$o['note']) . ')' : '' ?>；
+                            <?php endforeach; ?>
+                        </div>
+                    <?php endif; ?>
+                    <?php if (!$byCoach): ?><div style="color:#999">还没有教练登记每周可排时段（未登记视为不限制）。可到「教练可排时段」页维护。</div><?php endif; ?>
+                </div>
+            </details>
+            <?php endif; ?>
             <div class="form-row">
                 <label>签到方式</label>
                 <div class="ctrl"><select name="sign_mode" id="sign_mode">
@@ -439,6 +533,24 @@ $hasFilter = (bool)$filterTips;
 </div>
 
 <script>
+// 班级成员映射（服务端注入）：选班级时一键勾选成员
+window.CLASS_MAP = <?= json_encode($classMap, JSON_UNESCAPED_UNICODE) ?>;
+// 班级一键选人：勾选该班全部成员，并记下 class_id（选「手动」则清空勾选与 class_id）
+function applyClass(sel, listId) {
+    var cid = parseInt(sel.value, 10) || 0;
+    var box = sel.parentNode.querySelector('input[name="class_id"]');
+    if (box) box.value = String(cid);
+    var list = document.getElementById(listId);
+    if (!list) return;
+    var checks = list.querySelectorAll('input[type="checkbox"][name="student_id[]"]');
+    var entry = (window.CLASS_MAP && window.CLASS_MAP[cid]) || null;
+    var ids = (entry && entry.ids) || [];   // CLASS_MAP[cid] 是 {name, ids} 对象，取 .ids 才是成员数组
+    for (var i = 0; i < checks.length; i++) {
+        checks[i].checked = cid > 0 ? (ids.indexOf(parseInt(checks[i].value, 10)) !== -1) : false;
+    }
+    if (typeof updatePreview === 'function') updatePreview();
+}
+
 function openAddModal() {
     document.getElementById('addModal').classList.add('show');
     updatePreview();

@@ -31,7 +31,8 @@ $gTel  = (string)($c['guardian_phone'] ?? '');
 // 收款 / 课时履约：合同金额与实收净额对比
 $paid = contract_paid($pdo, (int)$c['id']);
 $payState = contract_pay_state($c, $paid);
-$due = max(0, (float)$c['amount'] - $paid['net']);
+// 待收只看缴费合计：退费是机构退钱给学员，不回补待收（否则退过费永远显示欠款）
+$due = max(0, (float)$c['amount'] - $paid['pay']);
 $finRows = [];
 if ($paid['rows'] > 0) {
     $st = $pdo->prepare("SELECT id,amount,type,pay_type,lessons,created_at,created_by FROM finance

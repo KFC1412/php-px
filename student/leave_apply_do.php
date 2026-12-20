@@ -53,6 +53,16 @@ if ($endTime !== '' && $endTime <= date('Y-m-d H:i:s')) {
     exit;
 }
 
+// 校验：请假规则（须提前 N 小时、每月 N 次）——规则由管理员在「请假审核」页维护
+require_once __DIR__ . '/../lib/leave_policy.php';
+[$ruleOk, $ruleMsg] = leave_can_apply($pdo, (int)$stu['id'], (string)$s['start_time']);
+if (!$ruleOk) {
+    // 规则不满足：把具体原因写进操作日志（学员端提示仍是统一文案，避免暴露配额细节给旁人）
+    log_operation('请假被规则拦截', '排课ID=' . $scheduleId . ' 学员=' . $stu['name'] . ' 原因=' . $ruleMsg);
+    header('Location: ' . $backUrl('rule'));
+    exit;
+}
+
 // 校验：是否已有待审请假（同一排课同一学员只允许一条待审）
 $exist = $pdo->prepare("SELECT id FROM leave_apply WHERE schedule_id=? AND student_id=? AND audit_status=0");
 $exist->execute([$scheduleId, $stu['id']]);

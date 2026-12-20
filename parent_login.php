@@ -65,6 +65,7 @@ $_logoUrl  = site_config('logo_url');
     </div>
 </div>
 </div>
+<script src="<?= site_url('static/js/protect.js') ?>"></script>
 <script>
 function checkForm() {
     var re = /^1[3-9]\d{9}$/;

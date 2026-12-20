@@ -56,6 +56,7 @@ $msgHtml = $limit['ok']
     </div>
     <div class="footer">羽毛球培训管理系统 · 后台管理 · <?= xclean(app_ver_text()) ?></div>
 </div>
+<script src="<?= site_url('static/js/protect.js') ?>"></script>
 <script>
 // 前端校验：非空+长度限制
 function checkForm() {

@@ -39,6 +39,9 @@ if ($act === 'security') {
 
 $msg    = (string)($_GET['msg'] ?? '');
 $msgT   = in_array(($_GET['t'] ?? ''), ['ok', 'err', 'warn'], true) ? $_GET['t'] : 'ok';
+// 语义码 → 用户文案：跳转处只传码（如 mode_ok），不翻译的话 msg_raw 会把原始码裸显示在页面上
+$msgMapDb = ['mode_ok' => '调试模式开关已重置，单表重置已解锁'];
+if (isset($msgMapDb[$msg])) { $msg = $msgMapDb[$msg]; $msgT = 'ok'; }
 $tables = dbm_tables($pdo);
 
 // ---------- 关键业务表注意事项（避免管理员误改破坏业务规则） ----------
@@ -251,6 +254,10 @@ $linkStruct = fn(string $tb) => dbm_url(['act' => 'structure', 'table' => $tb]);
     <div class="msg warn">
         <strong>安全提示：</strong>本模块可直接读写数据库，所有写操作（增/删/改/执行SQL）都会在 <code>db/bak/</code> 目录自动生成一份完整备份（保留最近 30 份）。
         操作前请务必确认影响范围，关键数据请先到「数据库备份」页下载到本地。
+    </div>
+    <div class="msg info">
+        <strong>数据归属：</strong>本地库与线上主机（px.gt.tc）是<strong>两份独立数据</strong> —— 本地仅用于开发测试，日常业务数据以主机为准。
+        恢复 / 导入前务必确认目标环境，避免把测试数据覆盖到主机；两边各自修改的账号密码互不相通。
     </div>
 
     <?php $guardSt = dbm_guard_state(); ?>

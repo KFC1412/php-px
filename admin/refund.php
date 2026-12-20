@@ -10,6 +10,10 @@ $openForm  = ($_GET['act'] ?? '') === 'new' || $stuFilter > 0;
 
 $statusMap = [0 => '待审', 1 => '已退款', 2 => '已驳回', 3 => '已撤销'];
 
+// 大额退费双人复核（v13）：阈值与可选复核人
+$thr = refund_threshold();
+$adminList = $pdo->query("SELECT username, realname FROM users WHERE status=1 ORDER BY id ASC")->fetchAll(PDO::FETCH_ASSOC);
+
 $sql = "SELECT ra.*, st.name AS stu_name, st.phone AS stu_phone, c.no AS ct_no, c.total_lesson
         FROM refund_apply ra
         LEFT JOIN student st ON ra.student_id = st.id
@@ -61,6 +65,20 @@ foreach ($contracts as $c) { $ctByStu[(int)$c['student_id']][] = $c; }
         <a class="btn gray small" href="<?= site_url('admin/export.php?type=refund') ?>">导出 CSV</a>
     </div>
 
+    <details style="margin-bottom:12px;font-size:13px">
+        <summary style="cursor:pointer;color:#555">
+            大额退费双人复核：<?= $thr > 0 ? '已开启，≥ ¥' . number_format($thr, 2) . ' 需第二位管理员确认' : '未开启（当前任何金额都可单人审批）' ?>
+        </summary>
+        <form action="<?= site_url('admin/refund_do.php') ?>" method="post" style="margin-top:8px;background:#fafafa;border:1px solid #eee;padding:10px">
+            <?= csrf_field() ?>
+            <input type="hidden" name="act" value="threshold">
+            <label>复核阈值（元）：</label>
+            <input type="number" name="threshold" step="0.01" min="0" max="1000000" value="<?= $thr ?>" style="width:140px">
+            <span style="color:#999;font-size:12px">0 = 关闭双人复核。开启后，达到该金额的退费必须选一位<b>不同</b>的管理员复核才能通过。</span>
+            <button class="small" type="submit">保存</button>
+        </form>
+    </details>
+
     <!-- 新建申请 -->
     <div id="newBox" style="display:<?= $openForm ? 'block' : 'none' ?>;border:1px solid #ddd;padding:10px;margin-bottom:12px;background:#fafafa">
         <form action="<?= site_url('admin/refund_do.php') ?>" method="post">
@@ -100,6 +118,13 @@ foreach ($contracts as $c) { $ctByStu[(int)$c['student_id']][] = $c; }
                 </select></div>
             </div>
             <div class="form-row">
+                <label>原因标签</label>
+                <div class="ctrl"><select name="cause">
+                    <?php foreach (refund_causes() as $cz): ?><option><?= $cz ?></option><?php endforeach; ?>
+                </select>
+                <span style="color:#999;font-size:12px">用于「经营报表 → 退费原因分布」归因，选一个最贴近的</span></div>
+            </div>
+            <div class="form-row">
                 <label>退费原因</label>
                 <div class="ctrl"><textarea name="reason" maxlength="200" required placeholder="如：学员转学 / 受伤停训 / 课程调整，家长要求退剩余课时"></textarea></div>
             </div>
@@ -125,7 +150,10 @@ foreach ($contracts as $c) { $ctByStu[(int)$c['student_id']][] = $c; }
                     <br><span style="color:#999;font-size:12px"><?= xclean((string)$r['stu_phone']) ?></span></td>
                 <td class="hl-red">¥<?= number_format((float)$r['amount'], 2) ?><br><span style="font-size:12px;color:#666">-<?= (int)$r['lessons'] ?> 课时</span></td>
                 <td><?= $r['ct_no'] ? '<a href="' . site_url('admin/contract_view.php?id=' . (int)$r['contract_id']) . '">' . xclean((string)$r['ct_no']) . '</a>' : '<span style="color:#999">散单</span>' ?></td>
-                <td style="max-width:220px"><?= xclean((string)$r['reason']) ?></td>
+                <td style="max-width:220px">
+                    <?php if ((string)$r['cause'] !== ''): ?><span class="badge gray"><?= xclean((string)$r['cause']) ?></span><br><?php endif; ?>
+                    <?= xclean((string)$r['reason']) ?>
+                </td>
                 <td><span class="badge <?= $sMeta[1] ?>"><?= xclean($sMeta[0]) ?></span>
                     <?php if ((int)$r['status'] === 1 && (int)$r['finance_id'] > 0): ?>
                         <br><span style="font-size:12px;color:#666">财务 #<?= (int)$r['finance_id'] ?></span>
@@ -138,6 +166,16 @@ foreach ($contracts as $c) { $ctByStu[(int)$c['student_id']][] = $c; }
                             <?= csrf_field() ?>
                             <input type="hidden" name="act" value="approve">
                             <input type="hidden" name="id" value="<?= (int)$r['id'] ?>">
+                            <?php if ($thr > 0 && (float)$r['amount'] + 0.0001 >= $thr): ?>
+                                <div style="color:#c62828;font-size:12px;margin-bottom:3px">大额退费需第二人复核</div>
+                                <select name="second_by" required style="width:120px;display:inline-block">
+                                    <option value="">选择复核人</option>
+                                    <?php foreach ($adminList as $a2): ?>
+                                        <?php if ((string)$a2['username'] === (string)$admin['username']) continue; ?>
+                                        <option value="<?= xclean((string)$a2['username']) ?>"><?= xclean($a2['realname'] !== '' ? $a2['realname'] : $a2['username']) ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                            <?php endif; ?>
                             <input type="text" name="note" placeholder="审批意见（可空）" style="width:120px;display:inline-block">
                             <button type="submit" class="small">通过</button>
                         </form>

@@ -410,8 +410,15 @@ class Supabase
         if (!$rows) return ['ok' => true, 'sent' => 0, 'err' => '', 'ms' => 0];
 
         $sent = 0; $ms = 0; $t0 = microtime(true);
+        // ⚠️ onConflict 必须真的传给 PostgREST，否则参数形同虚设：
+        //    web_setting 靠 UNIQUE(skey) 冲突，不传 on_conflict 会按 id 插入并撞 skey 唯一键（409）。
+        $path = '/rest/v1/' . $table;
+        $oc = trim((string)$onConflict);
+        if ($oc !== '' && preg_match('/^[a-z_][a-z0-9_]*$/i', $oc)) {
+            $path .= '?on_conflict=' . rawurlencode($oc);
+        }
         foreach (array_chunk($rows, max(1, $chunk)) as $part) {
-            $r = $this->request('POST', '/rest/v1/' . $table, [
+            $r = $this->request('POST', $path, [
                 'headers' => [
                     'Prefer: resolution=merge-duplicates,return=minimal',
                     'Content-Profile: public',

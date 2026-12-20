@@ -95,6 +95,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
             exit;
         }
         log_operation('排课标记已上完', '排课ID=' . $id . ' ' . $peopleTxt . ' 扣课时学员' . count($chargeList) . '名 已请假免扣' . count($leaveIds) . '名');
+        // 生成课后点评占位：只给「实际上课」的学员生成，请假的没上课，没有可评的内容
+        require_once __DIR__ . '/../lib/review.php';
+        $rvN = review_ensure_for_schedule($pdo, $id, $chargeList, (int)$sc['coach_id'], (string)$admin['username']);
+        if ($rvN > 0) {
+            // 提醒本节课的教练去填点评（点评是教练的活，不是管理员的）
+            foreach ($coachList as $cid) {
+                mail_notify_coach($cid, '有 ' . $rvN . ' 条课后点评待填写',
+                    '排课（' . $sc['start_time'] . '）已完成，请在「课后点评」页为学员填写点评。');
+            }
+        }
         // 通知：扣课时的学员与已请假免扣的学员分别告知
         foreach ($chargeList as $sid) {
             notice_to_student($sid, '课程已完成', '您的排课（' . $sc['start_time'] . '）已标记为已完成，扣减1课时。');
@@ -169,6 +179,13 @@ $studentId = $studentIds[0] ?? 0;
 $coachId   = $coachIds[0] ?? 0;
 $studentCsv = implode(',', $studentIds);
 $coachCsv   = implode(',', $coachIds);
+// v15：班级课标记（选班级排课时写入；成员已展开在 studentIds 中，学员端/签到/考勤全兼容）
+$classId = v_post_int('class_id');
+if ($classId > 0) {
+    $ck = $pdo->prepare("SELECT COUNT(*) FROM class_group WHERE id=? AND deleted_at='' AND status=1");
+    $ck->execute([$classId]);
+    if ((int)$ck->fetchColumn() < 1) $classId = 0;   // 非启用班级不认，防止挂无效标记
+}
 
 $failTarget = 'admin/schedule.php' . ($act === 'edit' ? '?act=edit&id=' . $id . '&msg=err' : '?msg=err');
 
@@ -246,8 +263,16 @@ if ($act === 'edit' && $id > 0) {
         header('Location: ' . site_url('admin/schedule.php?act=edit&id=' . $id . '&msg=conflict&cd=' . urlencode(sched_conflict_text($conf))));
         exit;
     }
-    $pdo->prepare("UPDATE schedule SET student_id=?, coach_id=?, student_ids=?, coach_ids=?, court_id=?, course_id=?, start_time=?, end_time=?, sign_mode=?, direct_sign=?, remark=?, updated_at=? WHERE id=?")
-        ->execute([$studentId, $coachId, $studentCsv, $coachCsv, $courtId, $courseId, $startTime, $endTime, $signMode, $directSign, $remark, date('Y-m-d H:i:s'), $id]);
+    // 学员时段冲突：同一个学员不能在同一时段出现在两节课上（v13 补上）
+    // 多人班 + 补课很容易撞，撞了就会重复扣课时，家长发现时已经扣完。
+    $stuConf = sched_student_conflicts($pdo, $startTime, $endTime, $studentIds, [$id]);
+    if ($stuConf) {
+        log_operation('排课修改失败', '排课ID=' . $id . ' ' . sched_student_conflict_text($stuConf));
+        header('Location: ' . site_url('admin/schedule.php?act=edit&id=' . $id . '&msg=stuconf&cd=' . urlencode(sched_student_conflict_text($stuConf))));
+        exit;
+    }
+    $pdo->prepare("UPDATE schedule SET student_id=?, coach_id=?, student_ids=?, coach_ids=?, class_id=?, court_id=?, course_id=?, start_time=?, end_time=?, sign_mode=?, direct_sign=?, remark=?, updated_at=? WHERE id=?")
+        ->execute([$studentId, $coachId, $studentCsv, $coachCsv, $classId, $courtId, $courseId, $startTime, $endTime, $signMode, $directSign, $remark, date('Y-m-d H:i:s'), $id]);
     log_operation('排课修改', '排课ID=' . $id . ' 学员' . count($studentIds) . '名 教练' . count($coachIds) . '名'
         . ' 签到方式=' . att_mode_label(['sign_mode' => $signMode]) . ' 一键签到=' . att_direct_label(['direct_sign' => $directSign]));
     foreach ($studentIds as $sid) {
@@ -293,10 +318,17 @@ try {
             if (!in_array($m, $failed, true)) $failed[] = $m;
             continue;
         }
+        // 学员时段冲突：同一学员在同一时段不能有两节课（否则会重复扣课时）
+        $stuConf = sched_student_conflicts($pdo, $st, $et, $studentIds, $createdIds);
+        if ($stuConf) {
+            $m = $st . ' ' . sched_student_conflict_text($stuConf);
+            if (!in_array($m, $failed, true)) $failed[] = $m;
+            continue;
+        }
         // 单条记录：student_id/coach_id 存第一个，student_ids/coach_ids 存全部
         // sign_mode/direct_sign 由管理员在排课表单里设定（批量周期排课则各轮同一份设置）
-        $pdo->prepare("INSERT INTO schedule(student_id,coach_id,student_ids,coach_ids,court_id,course_id,start_time,end_time,sign_mode,direct_sign,status,remark,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,0,?,?,?)")
-            ->execute([$studentId, $coachId, $studentCsv, $coachCsv, $courtId, $courseId, $st, $et, $signMode, $directSign, $remark, $now, $now]);
+        $pdo->prepare("INSERT INTO schedule(student_id,coach_id,student_ids,coach_ids,class_id,court_id,course_id,start_time,end_time,sign_mode,direct_sign,status,remark,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)")
+            ->execute([$studentId, $coachId, $studentCsv, $coachCsv, $classId, $courtId, $courseId, $st, $et, $signMode, $directSign, $remark, $now, $now]);
         $createdIds[] = (int)$pdo->lastInsertId();
         $created++;
     }
@@ -313,6 +345,19 @@ try {
 $idTxt   = $createdIds ? ' 排课ID=' . implode(',', $createdIds) : '';
 $cntInfo = "学员" . count($studentIds) . "名 教练" . count($coachIds) . "名 成功创建 {$created} 条排课记录" . $idTxt;
 $failInfo = $failed ? " 跳过：" . implode(';', $failed) : '';
+// 教练可排时段提醒（v13）：不拦截，只在日志里留一句「这节排在了他登记之外的时间」，
+// 事后复盘为什么会有代课/临时加课时有据可查。
+require_once __DIR__ . '/../lib/coach_avail.php';
+$availTips = [];
+foreach ($coachIds as $cid) {
+    $chkA = coach_avail_check($pdo, (int)$cid, $startTime, $endTime);
+    if ($chkA['state'] === 'off' || $chkA['state'] === 'outside') {
+        $nmQ = $pdo->prepare("SELECT name FROM coach WHERE id=?");
+        $nmQ->execute([(int)$cid]);
+        $availTips[] = (string)$nmQ->fetchColumn() . '：' . $chkA['text'];
+    }
+}
+if ($availTips) $failInfo .= ' 时段提醒：' . implode('；', $availTips);
 log_operation('排课新增', $cntInfo . $failInfo);
 if ($created > 0) {
     $title = $batch ? "周期排课已创建" : "排课已创建";

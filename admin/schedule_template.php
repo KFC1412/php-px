@@ -14,9 +14,17 @@ $list = $pdo->query("SELECT * FROM schedule_template ORDER BY status DESC, id AS
 
 // 多选控件数据源（与排课页保持同一套 UI 模式，带级别/任职类型便于区分重名）
 $students = $pdo->query("SELECT id,name,phone,remain_lesson,level FROM student WHERE status=1 ORDER BY name ASC")->fetchAll();
-$coaches  = $pdo->query("SELECT id,name,job_type FROM coach WHERE status=1 ORDER BY name ASC")->fetchAll();
-$courts   = $pdo->query("SELECT id,name FROM court WHERE status=1 ORDER BY name ASC")->fetchAll();
-$courses  = $pdo->query("SELECT id,name,type,price FROM course ORDER BY name ASC")->fetchAll();
+// v16：班级列表（含成员ID）——模板表单「从班级选择」一键勾选；编辑时带出当前模板的班级
+$classRows = $pdo->query("SELECT g.id,g.name,
+    (SELECT GROUP_CONCAT(m.student_id) FROM class_member m WHERE m.class_id=g.id) mids
+    FROM class_group g WHERE g.deleted_at='' AND g.status=1 ORDER BY g.name ASC")->fetchAll(PDO::FETCH_ASSOC);
+$classMap = [];
+foreach ($classRows as $cr) {
+    $classMap[(int)$cr['id']] = ['name' => $cr['name'], 'ids' => array_values(array_filter(array_map('intval', explode(',', (string)$cr['mids'])), fn($x) => $x > 0))];
+}
+$coaches  = $pdo->query("SELECT id,name,job_type FROM coach WHERE status=1 AND IFNULL(deleted_at,'') = '' ORDER BY name ASC")->fetchAll();
+$courts   = $pdo->query("SELECT id,name FROM court WHERE status=1 AND IFNULL(deleted_at,'') = '' ORDER BY name ASC")->fetchAll();
+$courses  = $pdo->query("SELECT id,name,type,price FROM course WHERE IFNULL(deleted_at,'') = '' ORDER BY name ASC")->fetchAll();
 
 // 供弹窗 JS 回填的模板数据（含已选教练/学员ID）
 $tplJson = [];
@@ -29,6 +37,7 @@ foreach ($list as $t) {
         'end_hm'    => (string)$t['end_hm'],
         'coach_ids' => sched_id_list($t, 'coach_ids', 'coach_id'),
         'stu_ids'   => sched_id_list($t, 'student_ids', 'student_id'),
+        'class_id'  => (int)($t['class_id'] ?? 0),
         'court_id'  => (int)$t['court_id'],
         'course_id' => (int)$t['course_id'],
         'remark'    => (string)$t['remark'],
@@ -156,6 +165,17 @@ if ($cd !== '') { $cdList = array_filter(array_map('trim', explode(STPL_SEP, $cd
             <div class="form-row">
                 <label>学员（可多选）</label>
                 <div class="ctrl">
+                    <div style="margin-bottom:8px;padding:6px 8px;background:#eef6ff;border:1px solid #cfe0f5;border-radius:6px">
+                        <label style="font-weight:normal;margin:0 8px 0 0">从班级选择：</label>
+                        <select id="tplClassSel" onchange="applyClass(this, 'tplStuList')" style="max-width:220px">
+                            <option value="0">— 手动勾选学员 —</option>
+                            <?php foreach ($classMap as $cid => $cm): ?>
+                            <option value="<?= $cid ?>"><?= xclean($cm['name']) ?>（<?= count($cm['ids']) ?>人）</option>
+                            <?php endforeach; ?>
+                        </select>
+                        <input type="hidden" name="class_id" id="tplClassId" value="0">
+                        <span style="color:#5a7fa8;font-size:12px">选班级后自动勾选成员，仍可手动增删</span>
+                    </div>
                     <input type="text" placeholder="搜索姓名/手机号" oninput="filterPick('tplStuList', this.value)" style="width:100%;margin-bottom:4px">
                     <div id="tplStuList" style="max-height:150px;overflow-y:auto;border:1px solid #ddd;padding:4px;background:#fafafa">
                         <?php foreach ($students as $s): ?>
@@ -223,6 +243,21 @@ if ($cd !== '') { $cdList = array_filter(array_map('trim', explode(STPL_SEP, $cd
 
 <script>
 var TPL_DATA = <?= json_encode($tplJson, JSON_UNESCAPED_UNICODE) ?>;
+// v16：班级成员映射 + 一键选人（模板弹窗用 tplStuList / tplClassId）
+window.CLASS_MAP = <?= json_encode($classMap, JSON_UNESCAPED_UNICODE) ?>;
+function applyClass(sel, listId) {
+    var cid = parseInt(sel.value, 10) || 0;
+    var box = document.getElementById('tplClassId');
+    if (box) box.value = String(cid);
+    var list = document.getElementById(listId);
+    if (!list) return;
+    var checks = list.querySelectorAll('input[type="checkbox"][name="student_id[]"]');
+    var entry = (window.CLASS_MAP && window.CLASS_MAP[cid]) || null;
+    var ids = (entry && entry.ids) || [];   // CLASS_MAP[cid] 是 {name, ids} 对象，取 .ids 才是成员数组
+    for (var i = 0; i < checks.length; i++) {
+        checks[i].checked = cid > 0 ? (ids.indexOf(parseInt(checks[i].value, 10)) !== -1) : false;
+    }
+}
 
 function openTplModal(id) {
     var d = TPL_DATA[id] || null;
@@ -247,6 +282,12 @@ function openTplModal(id) {
     var ss = d ? d.stu_ids : [];
     var sbs = f.querySelectorAll('input[name="student_id[]"]');
     for (var k = 0; k < sbs.length; k++) sbs[k].checked = ss.indexOf(parseInt(sbs[k].value, 10)) >= 0;
+    // 班级回填：有 class_id 则选中对应下拉；否则设为手动
+    var classSel = document.getElementById('tplClassSel');
+    var classId  = d ? (d.class_id || 0) : 0;
+    if (classSel) classSel.value = String(classId);
+    var classHidden = document.getElementById('tplClassId');
+    if (classHidden) classHidden.value = String(classId);
     document.getElementById('tplModal').classList.add('show');
 }
 function closeTplModal() { document.getElementById('tplModal').classList.remove('show'); }

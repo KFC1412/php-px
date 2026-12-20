@@ -178,7 +178,8 @@ function leave_audit(PDO $pdo, int $leaveId, string $act, string $actor): array 
                 ->execute([$schedId, (int)$la['student_id']]);
 
             $title   = '请假审核已通过';
-            $content = '您的请假申请（排课时间：' . $la['start_time'] . '）已审核通过，本次课程无需到场且不消耗课时，此前的签到记录已清除。';
+            $content = '您的请假申请（排课时间：' . $la['start_time'] . '）已审核通过，本次课程无需到场且不消耗课时，此前的签到记录已清除。'
+                . '如需补课，请在学员端「申请补课」里挑选空位提交，管理员确认后即可上课。';
         } else {
             $pdo->prepare("UPDATE leave_apply SET audit_status=2, audit_by=?, audit_time=? WHERE id=?")
                 ->execute([$actor, $now, $leaveId]);
@@ -199,7 +200,34 @@ function leave_audit(PDO $pdo, int $leaveId, string $act, string $actor): array 
 
     // 通知与操作日志放在事务外：写日志失败不应回滚已完成的审核
     log_operation($title, "请假申请ID={$leaveId} 排课ID={$schedId} 学员={$la['stu_name']} 审核人={$actor}");
-    notice_to_student((int)$la['student_id'], $title, $content, true);
+
+    // v14：请假通过 → 自动推荐可补课时段（取未来 14 天、同课程优先的前 3 个空位），
+    // 直接写进通过通知里，家长不用再自己翻课表找空位；失败不影响审核结果。
+    $slots = [];
+    $slotText = '';
+    if ($act === 'pass') {
+        try {
+            require_once __DIR__ . '/makeup.php';
+            $allSlots = makeup_slots($pdo, (int)$la['student_id'], 14, (int)($la['course_id'] ?? 0));
+            $slots = array_slice($allSlots, 0, 3);
+            if ($slots) {
+                $slotText = "\n系统为您找到 " . count($allSlots) . " 个可补课时段，推荐：\n";
+                foreach ($slots as $i => $sl) {
+                    $slotText .= ($i + 1) . '. ' . mb_substr((string)$sl['start_time'], 0, 16)
+                        . '《' . ((string)($sl['course_name'] ?? '') !== '' ? (string)$sl['course_name'] : '羽毛球课') . '》'
+                        . ' ' . ((string)($sl['coach_name'] ?? '') !== '' ? (string)$sl['coach_name'] : '教练待定')
+                        . ' / ' . ((string)($sl['court_name'] ?? '') !== '' ? (string)$sl['court_name'] : '场地待定') . "\n";
+                }
+                $slotText .= '可在「申请补课」里选位提交。';
+            } else {
+                // 暂无空位时给出明确引导，避免学员/家长以为系统会自动安排而干等
+                $slotText = "\n目前暂无可补课时段。请在学员端「申请补课」页留意最新空位；也可联系教练/前台协助安排。";
+            }
+        } catch (Throwable $e) { $slots = []; $slotText = ''; }
+    }
+    notice_to_student((int)$la['student_id'], $title, $content . $slotText, true);
+
+    // 补课引导已合并到「申请补课」：通过通知里直接推荐空位或引导学员自助申请（见上方 slotText）。
 
     return [
         'ok' => true, 'code' => 'ok',
@@ -207,5 +235,6 @@ function leave_audit(PDO $pdo, int $leaveId, string $act, string $actor): array 
         'schedule_id' => $schedId,
         'student_id'  => (int)$la['student_id'],
         'stu_name'    => (string)$la['stu_name'],
+        'slots'       => $slots,
     ];
 }

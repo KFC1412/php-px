@@ -11,7 +11,7 @@ $today = date('Y-m-d H:i:s');
 // ⚠️ 必须同时判「未过期」与「全部访客可见」：只按 status 取会让后台给轮播设的到期时间
 //    形同虚设，也会把 visible='student' 的轮播推给未登录访客（与公告口径不一致）。
 $stmtB = $pdo->prepare("SELECT id,title,content,image,link_url FROM web_content
-                        WHERE type='banner' AND status=1 AND visible='all' AND (expire_at='' OR expire_at >= ?)
+                        WHERE type='banner' AND status=1 AND IFNULL(deleted_at,'') = '' AND visible='all' AND (expire_at='' OR expire_at >= ?)
                         ORDER BY sort ASC, id ASC");
 $stmtB->execute([$today]);
 $banners = $stmtB->fetchAll();
@@ -28,13 +28,13 @@ foreach ($banners as $b) {
 
 // 取机构简介（支持 HTML，前台经 safe_html() 净化）—— 同样要判过期与可见范围
 $stmtI = $pdo->prepare("SELECT content FROM web_content
-                        WHERE type='intro' AND status=1 AND visible='all' AND (expire_at='' OR expire_at >= ?)
+                        WHERE type='intro' AND status=1 AND IFNULL(deleted_at,'') = '' AND visible='all' AND (expire_at='' OR expire_at >= ?)
                         ORDER BY sort ASC LIMIT 1");
 $stmtI->execute([$today]);
 $intro = $stmtI->fetchColumn() ?: '机构简介待补充';
 
 // 取置顶公告（全部访客可见，未过期）
-$notice = $pdo->prepare("SELECT id,title,content,created_at FROM web_content WHERE type='notice' AND status=1 AND visible='all' AND (expire_at='' OR expire_at >= ?) ORDER BY is_top DESC, sort ASC, id DESC LIMIT 5");
+$notice = $pdo->prepare("SELECT id,title,content,created_at FROM web_content WHERE type='notice' AND status=1 AND IFNULL(deleted_at,'') = '' AND visible='all' AND (expire_at='' OR expire_at >= ?) ORDER BY is_top DESC, sort ASC, id DESC LIMIT 5");
 $notice->execute([$today]);
 $notices = $notice->fetchAll();
 // 公告附件（弹窗里给下载链接；web_file.php 按 visible 鉴权）
@@ -50,13 +50,13 @@ if ($notices) {
 }
 
 // 课程预览
-$courses = $pdo->query("SELECT id,name,type,price,`desc` FROM course ORDER BY id ASC LIMIT 4")->fetchAll();
+$courses = $pdo->query("SELECT id,name,type,price,`desc` FROM course WHERE IFNULL(deleted_at,'') = '' ORDER BY id ASC LIMIT 4")->fetchAll();
 
 // 教练预览
-$coaches = $pdo->query("SELECT id,name,avatar,intro,skill FROM coach WHERE status=1 ORDER BY id ASC LIMIT 4")->fetchAll();
+$coaches = $pdo->query("SELECT id,name,avatar,intro,skill FROM coach WHERE status=1 AND IFNULL(deleted_at,'') = '' ORDER BY id ASC LIMIT 4")->fetchAll();
 
 // 场地预览
-$courts = $pdo->query("SELECT id,name,type FROM court WHERE status=1 ORDER BY id ASC")->fetchAll();
+$courts = $pdo->query("SELECT id,name,type FROM court WHERE status=1 AND IFNULL(deleted_at,'') = '' ORDER BY id ASC")->fetchAll();
 
 require __DIR__ . '/header.php';
 ?>
@@ -270,7 +270,7 @@ function showNotice(id) {
     <a href="<?= site_url('message.php') ?>" class="btn gray">在线咨询</a>
 </div>
 
-<!-- 二维码：前端本地生成（static/js/qrcode.js），不请求任何在线接口 -->
+<!-- 二维码：前端本地生成（static/js/qr-pack.js，合并包），不请求任何在线接口 -->
 <script src="<?= site_url('static/js/qr-pack.js') ?>"></script>
 <script>
 function qrCourse(id, name) {

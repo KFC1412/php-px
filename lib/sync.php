@@ -203,6 +203,20 @@ function sync_pk(string $tbl): array
     return ['id'];
 }
 
+/**
+ * upsert 的冲突键。
+ * web_setting 云端 id 从 1000000000 起、本地从 1 起，两侧同 skey 的 id 不同；
+ * 若按 id 冲突就会插入新行并撞云端 UNIQUE(skey) → 409 duplicate key。
+ * 这类「业务唯一键」表改按该键 upsert，其余表仍按 id。
+ */
+function sync_upsert_conflict(string $tbl): string
+{
+    $map = [
+        'web_setting' => 'skey',
+    ];
+    return $map[$tbl] ?? 'id';
+}
+
 // ============================================================================
 // 三、行哈希（判断「两侧内容是否一致」的唯一依据）
 // ============================================================================
@@ -322,12 +336,74 @@ function sync_local_stat(string $tbl, string $timeCol): array
  * 保留 id（两端主键一一对应），业务字段原样搬运，
  * 元数据列由这里显式给出：_src='server'（表示这次写入来自服务器）。
  */
+/**
+ * 云端表允许的业务字段白名单（从 db/supabase_schema.sql 解析，带缓存）。
+ *
+ * 为什么必须裁剪：PostgREST 批量 upsert 要求同一批里每一行的 key 集合**完全一致**，
+ * 否则报 "All object keys must match"。本地表后来新增的字段（如 guardian_name / role /
+ * perms / hour_rate）云端表并没有，直接把本地整行推过去就会触发这个错误。
+ * 而且本地各行的 SELECT * 结果偶尔也会因 NULL/过滤而不一致 —— 统一按白名单输出，
+ * 从根上保证每批的 key 集合一致。
+ */
+function sync_cloud_fields(string $tbl): array {
+    static $cache = [];
+    if (isset($cache[$tbl])) return $cache[$tbl];
+    $ctbl = sync_cloud_table($tbl);
+    $file = dirname(__DIR__) . '/db/supabase_schema.sql';
+    $fields = [];
+    if (is_file($file)) {
+        $sql = (string)file_get_contents($file);
+        if (preg_match('/CREATE TABLE IF NOT EXISTS ' . preg_quote($ctbl, '/') . '\s*\((.*?)\n\);/s', $sql, $m)) {
+            foreach (explode("\n", $m[1]) as $line) {
+                $line = trim($line);
+                if ($line === '' || strpos($line, '--') === 0 || preg_match('/^(UNIQUE|PRIMARY|FOREIGN|CONSTRAINT|CHECK)\b/i', $line)) continue;
+                if (preg_match('/^["`\[]?([\w]+)["`\]]?\s+(BIGINT|INTEGER|TEXT|UUID|BOOLEAN|TIMESTAMPTZ|TIMESTAMP|NUMERIC|REAL|VARCHAR)/i', $line, $mm)) {
+                    $fields[] = $mm[1];
+                }
+            }
+        }
+    }
+    // 兜底：解析不到就退回本地字段（保持旧行为），但加云端必需的元数据字段
+    if (!$fields) $fields = array_keys(sync_local_row_sample($tbl));
+    return $cache[$tbl] = $fields;
+}
+/** 取本地某表一行样本（仅用于字段兜底，不取数据内容） */
+function sync_local_row_sample(string $tbl): array {
+    try {
+        $r = db()->query('SELECT * FROM ' . $tbl . ' LIMIT 1')->fetch(PDO::FETCH_ASSOC);
+        return is_array($r) ? $r : [];
+    } catch (Throwable $e) { return []; }
+}
+
+/** 云端 NOT NULL 且无默认值的列，本地为 null 时必须补值，否则 PostgREST 报 null value violates not-null */
+function sync_cloud_notnull_default(string $col): string {
+    // 这些是本项目里确实可能出现 null 的业务字段；按列语义给安全默认值
+    $def = [
+        'name' => '', 'coach_id' => 0, 'student_id' => 0, 'course_id' => 0,
+        'phone' => '', 'skey' => '', 'title' => '', 'content' => '',
+    ];
+    return $def[$col] ?? '';
+}
+
 function sync_local_to_cloud_row(string $tbl, array $row): array
 {
-    $out = $row;
+    // 只保留云端表存在的业务字段，且**每行 key 集合固定**（缺失的补 null，顺序按 schema）
+    $out = [];
+    foreach (sync_cloud_fields($tbl) as $k) {
+        if (in_array($k, ['_uid', '_rev', '_updated_at'], true)) continue;  // 云端触发器/默认值负责
+        if (array_key_exists($k, $row)) {
+            $v = $row[$k];
+            // 云端 NOT NULL 但本地为 null → 补安全默认值（name / coach_id 等）
+            if ($v === null && in_array($k, ['name','coach_id','student_id','course_id','phone','skey'], true)) {
+                $v = sync_cloud_notnull_default($k);
+            }
+            $out[$k] = $v;
+        }
+        // 本地没有的字段不输出：所有行都按同一白名单裁剪，key 集合天然一致；
+        // 云端列若有 DEFAULT 会自动补上，若 NOT NULL 无默认值则说明 schema 本身不匹配（需迁移）。
+    }
     $out['_src']     = 'server';
     $out['_deleted'] = false;
-    unset($out['_uid'], $out['_rev'], $out['_updated_at']);   // 交给云端触发器/默认值
     return $out;
 }
 
@@ -385,7 +461,7 @@ function sync_push_table(string $tbl, bool $allowDelete = true): array
 
     $res = ['ok' => true, 'pushed' => 0, 'deleted' => 0, 'err' => '', 'skipped' => count($local) - count($push)];
     if ($push) {
-        $up = $cb->upsert($ctbl, $push, 'id');
+        $up = $cb->upsert($ctbl, $push, sync_upsert_conflict($tbl));
         if (!$up['ok']) return ['ok' => false, 'err' => '写入云端失败：' . $up['err']];
         $res['pushed'] = $up['sent'];
     }
@@ -622,7 +698,7 @@ function sync_delete_local_row(string $tbl, int $id): bool
  * 顺序很关键 —— 先把云端较新的改动拉下来，再整体推上去，
  * 否则推送会先把本地旧值写进云端，把云端的新改动冲掉。
  */
-function sync_run(array $tables = null, bool $forceDelete = false): array
+function sync_run(?array $tables = null, bool $forceDelete = false): array
 {
     $tables = $tables ?: array_keys(sync_table_modes());
     $bid    = sync_batch_start('bidirectional');
@@ -806,7 +882,7 @@ function sync_guard_check(string $tbl, int $id, ?array $localRow = null): array
 /**
  * 批量校验（页面/后台用）：返回所有不一致的行，不写冲突台账之外的任何数据。
  */
-function sync_verify_all(array $tables = null): array
+function sync_verify_all(?array $tables = null): array
 {
     $tables = $tables ?: array_keys(sync_table_modes());
     $cb = sync_client(true);
@@ -1165,7 +1241,7 @@ function sync_flush_queue(array $opt = []): array
 
         // ---- 真正提交 ----
         if ($upserts) {
-            $up = $cb->upsert($ctbl, $upserts, 'id');
+            $up = $cb->upsert($ctbl, $upserts, sync_upsert_conflict($tbl));
             if (!$up['ok']) {
                 $res['ok']       = false;
                 $res['errors'][] = $tbl . '：' . $up['err'];

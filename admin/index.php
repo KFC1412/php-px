@@ -59,11 +59,56 @@ $trendTotal  = array_sum($trendValues);
 $curMonth = date('Y-m');
 $today = date('Y-m-d');
 
+// ---- 今日待办：聚合各处待处理事项，让管理员一进后台就知道该做什么 ----
+$todos = [];
+$tdAdd = function (string $label, int $n, string $url, string $cls = 'gray') use (&$todos) {
+    if ($n > 0) $todos[] = compact('label', 'n', 'url', 'cls');
+};
+if (admin_can('finance')) {
+    $n = (int)$pdo->query("SELECT COUNT(*) FROM refund_apply WHERE status=0")->fetchColumn();
+    $tdAdd('待审退费', $n, site_url('admin/refund.php'), 'red');
+}
+if (admin_can('ops')) {
+    $n = (int)$pdo->query("SELECT COUNT(*) FROM trial_book WHERE (status=0 OR status='') AND IFNULL(deleted_at,'')=''")->fetchColumn();
+    $tdAdd('待跟进体验预约', $n, site_url('admin/trial_admin.php'), 'orange');
+    $n = (int)$pdo->query("SELECT COUNT(*) FROM message WHERE is_read=0 AND IFNULL(deleted_at,'')=''")->fetchColumn();
+    $tdAdd('未读留言', $n, site_url('admin/inbox.php'), 'blue');
+}
+if (admin_can('leave')) {
+    $tdAdd('待审请假', (int)$leaveWait, site_url('admin/leave.php?status=0'), 'red');
+}
+if (admin_can('db')) {
+    // 数据体检的严重项（课时为负 / 未来排课课时不足），复用同一判定口径
+    $n = (int)$pdo->query("SELECT COUNT(*) FROM student WHERE IFNULL(deleted_at,'')='' AND remain_lesson<0")->fetchColumn();
+    $n += (int)$pdo->query("SELECT COUNT(DISTINCT s.id) FROM schedule sc JOIN student s ON s.id=sc.student_id
+        WHERE sc.start_time>='{$today} 00:00:00' AND sc.status IN (0,4) AND IFNULL(sc.deleted_at,'')='' AND s.remain_lesson<1")->fetchColumn();
+    $tdAdd('数据异常（严重）', $n, site_url('admin/health_check.php'), 'red');
+}
+
 // 合同提醒：到期 / 课时不足 / 待签署超时（判定口径统一收敛在 lib/contract.php）
 require_once __DIR__ . '/../lib/contract.php';
 $ctAlerts = contract_alert_scan($pdo, 30, 3, 2);
 $ctAlertCnt = count($ctAlerts);
+
+// 自动备份校验失败告警（由 cron/maintain.php 写入，人工校验通过后自动清除）
+$bakAlert = (string)(site_config('backup_alert') ?: '');
+// 系统维护告警（由 cron/maintain.php 写入：备份失败 / 近24h PHP 错误超阈值；
+// 下次维护运行若无新问题会自动清空 —— 告警只反映「最近一次维护发现的问题」）
+$mtAlert = (string)(site_config('maintain_alert') ?: '');
 ?>
+<?= msg_html('admin.index') ?>
+<?php if ($bakAlert !== ''): ?>
+<div class="msg warn" style="margin-bottom:10px">
+    <b>备份校验异常</b>：<?= xclean($bakAlert) ?>
+    　<a href="<?= site_url('admin/backup.php') ?>">去核验备份 ›</a>
+</div>
+<?php endif; ?>
+<?php if ($mtAlert !== ''): ?>
+<div class="msg warn" style="margin-bottom:10px">
+    <b>系统维护告警</b>：<?= xclean($mtAlert) ?>
+    　<a href="<?= site_url('admin/backup.php') ?>">去备份页 ›</a>
+</div>
+<?php endif; ?>
 <!-- 快捷入口：把最常用的动作放在首屏，少点两次菜单 -->
 <div class="quick">
     <a href="<?= site_url('admin/student.php?act=add') ?>">＋ 新增学员</a>
@@ -75,6 +120,9 @@ $ctAlertCnt = count($ctAlerts);
     <a href="<?= site_url('admin/report.php') ?>">经营报表</a>
     <a href="<?= site_url('admin/coach_settle.php') ?>">课酬结算</a>
     <a href="<?= site_url('admin/alert.php') ?>">流失预警</a>
+    <a href="<?= site_url('admin/review.php') ?>">课后点评</a>
+    <a href="<?= site_url('admin/supervise.php') ?>">监管台账</a>
+    <a href="<?= site_url('admin/recycle.php') ?>">回收站</a>
 </div>
 
 <!-- 统计卡全部可点：点数字直接进对应明细列表，并带上筛选条件 -->
@@ -104,6 +152,24 @@ $ctAlertCnt = count($ctAlerts);
             <div class="num"><?= $alertTotal ?></div><div class="lbl">课时 / 流失预警</div>
         </a>
     </div>
+</div>
+
+<!-- 今日待办：一进后台就知道有哪些事要处理 -->
+<div class="card" style="margin-top:12px">
+    <h2>今日待办 <a class="more" href="<?= site_url('admin/inbox.php') ?>">消息中心 ›</a></h2>
+    <?php if (!$todos): ?>
+        <div style="color:#2e7d32;font-size:13px">✓ 暂无待处理事项。</div>
+    <?php else: ?>
+    <div style="display:flex;flex-wrap:wrap;gap:10px">
+        <?php foreach ($todos as $td): ?>
+            <a href="<?= $td['url'] ?>" style="display:inline-flex;align-items:center;gap:8px;padding:8px 14px;
+               background:#f7f8fa;border:1px solid #e5e8eb;border-radius:8px;text-decoration:none;color:inherit">
+                <span class="badge <?= $td['cls'] ?>"><?= (int)$td['n'] ?></span>
+                <span style="font-size:13px"><?= xclean($td['label']) ?></span>
+            </a>
+        <?php endforeach; ?>
+    </div>
+    <?php endif; ?>
 </div>
 
 <div class="card">
@@ -197,4 +263,35 @@ $ctAlertCnt = count($ctAlerts);
         <?php endforeach; endif; ?>
     </table></div>
 </div>
+<div class="card">
+    <h2>可办结业 <a class="more" href="<?= site_url('admin/student.php') ?>">学员管理 ›</a></h2>
+    <?php
+    // 结业口径：课时已经用完 + 有生效合同 + 没有还没上的课 —— 三条同时满足才是「读完了」，
+    // 只判课时会被「课时用完但还有补课没上」的学员误伤。
+    $gradReady = $pdo->query("SELECT s.id, s.name FROM student s
+        WHERE s.status=1 AND IFNULL(s.deleted_at,'')='' AND s.remain_lesson<=0
+          AND EXISTS (SELECT 1 FROM contract c WHERE c.student_id=s.id AND c.status=2 AND IFNULL(c.deleted_at,'')='')
+          AND NOT EXISTS (SELECT 1 FROM schedule sc WHERE sc.status IN (0,4) AND IFNULL(sc.deleted_at,'')=''
+                          AND (sc.student_id=s.id OR (','||sc.student_ids||',') LIKE ('%,'||s.id||',%')))
+        ORDER BY s.id DESC LIMIT 8")->fetchAll(PDO::FETCH_ASSOC);
+    ?>
+    <?php if (!$gradReady): ?>
+        <div class="msg info" style="margin:0">当前没有可办结业的学员（课时未用完、或还有未完成排课的学员不计入）。</div>
+    <?php else: ?>
+        <div class="msg info">课时已用完且没有待上课程，可以打印结业证明了。</div>
+        <div class="table-wrap"><table class="grid">
+            <tr><th>学员</th><th>操作</th></tr>
+            <?php foreach ($gradReady as $g): ?>
+            <tr>
+                <td><a href="<?= site_url('admin/student.php?act=view&id=' . (int)$g['id']) ?>"><?= xclean((string)$g['name']) ?></a></td>
+                <td>
+                    <a class="btn small" target="_blank" href="<?= site_url('admin/print.php?type=cert&id=' . (int)$g['id']) ?>">打印结业证明</a>
+                    <a class="btn small gray" href="<?= site_url('admin/contract_edit.php?student_id=' . (int)$g['id']) ?>">续签新合同</a>
+                </td>
+            </tr>
+            <?php endforeach; ?>
+        </table></div>
+    <?php endif; ?>
+</div>
+
 <?php require __DIR__ . '/footer.php'; ?>

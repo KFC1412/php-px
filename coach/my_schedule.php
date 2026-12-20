@@ -67,6 +67,7 @@ $leaveWaitNum = sched_leave_count($pdo, $mySchedIds, 0);
     ?>
     <div class="btnbar">
         <button type="button" class="small gray" onclick="qrPage(<?= htmlspecialchars(json_encode('我的排课', JSON_UNESCAPED_UNICODE), ENT_QUOTES, 'UTF-8') ?>, <?= htmlspecialchars(json_encode($qrUrl, JSON_UNESCAPED_UNICODE), ENT_QUOTES, 'UTF-8') ?>)">手机打开本页（二维码）</button>
+        <a href="<?= site_url('coach/ics.php') ?>" class="btn small gray" title="下载 .ics 文件，用手机/电脑日历打开即可看到我的全部排课">导出到日历（.ics）</a>
     </div>
     <form method="get" style="margin-bottom:8px">
         <input type="month" name="month" value="<?= xclean($monthFilter) ?>" style="width:auto;display:inline-block">
@@ -127,7 +128,7 @@ $leaveWaitNum = sched_leave_count($pdo, $mySchedIds, 0);
         <?php endforeach; endif; ?>
     </table></div>
 </div>
-<!-- 二维码：前端本地生成（static/js/qrcode.js），不请求任何在线接口 -->
+<!-- 二维码：前端本地生成（static/js/qr-pack.js，合并包），不请求任何在线接口 -->
 <script src="<?= site_url('static/js/qr-pack.js') ?>"></script>
 <script>
 function qrPage(title, url) {

@@ -43,8 +43,16 @@ $soon = $stmt->fetchAll();
     </div>
 </div>
 
-<?php if ($remain <= 5): ?>
-<div class="msg warn">课时不足，请尽快续费避免影响正常上课 —— 可在「我的缴费」查看课时明细，或联系教练安排续费。</div>
+<?php if ($remain <= 0): ?>
+<div class="msg err">课时已用完，无法继续排课或补课。请尽快到前台办理续费，续费后即可恢复约课。</div>
+<?php elseif ($remain <= 3): ?>
+<div class="msg warn">
+    只剩 <b><?= $remain ?></b> 节课时了，建议尽快续费 —— 续费后可继续正常上课与申请补课。
+    <a href="<?= site_url('student/my_finance.php') ?>">查看课时明细 ›</a>
+    <a href="<?= site_url('student/makeup.php') ?>">申请补课 ›</a>
+</div>
+<?php elseif ($remain <= 5): ?>
+<div class="msg warn">课时偏少（剩 <?= $remain ?> 节），可提前联系教练安排续费，避免影响后续排课。</div>
 <?php endif; ?>
 
 <div class="card">
@@ -114,7 +122,7 @@ $soon = $stmt->fetchAll();
                 onclick="qrPage(<?= htmlspecialchars(json_encode('我的课表', JSON_UNESCAPED_UNICODE), ENT_QUOTES, 'UTF-8') ?>, <?= htmlspecialchars(json_encode(site_url('student/my_schedule.php'), JSON_UNESCAPED_UNICODE), ENT_QUOTES, 'UTF-8') ?>)">手机看课表（二维码）</button>
     </div>
 </div>
-<!-- 二维码：前端本地生成（static/js/qrcode.js），不请求任何在线接口 -->
+<!-- 二维码：前端本地生成（static/js/qr-pack.js，合并包），不请求任何在线接口 -->
 <script src="<?= site_url('static/js/qr-pack.js') ?>"></script>
 <script>
 function qrPage(title, url) {

@@ -93,6 +93,13 @@ if ($act === 'renew') {
     ];
     $varsBase = contract_vars($data, $stuRow);
 
+    // 续签同样过监管拦截：续签 = 新合同 = 新的单次收费，超限时请拆分或先调监管上限
+    require_once __DIR__ . '/../lib/supervise.php';
+    $supMs1 = strtotime($newStart); $supMs2 = strtotime($newEnd);
+    $supMonths = ($supMs1 > 0 && $supMs2 > $supMs1) ? (int)ceil(($supMs2 - $supMs1) / (30 * 86400)) : 0;
+    [$supOk] = sup_check_new($pdo, (int)$c['student_id'], (int)$data['total_lesson'], (float)$data['amount'], $newStart, $supMonths);
+    if (!$supOk) { header('Location: ' . site_url('admin/contract_view.php?id=' . $id . '&msg=suplimit')); exit; }
+
     $now = date('Y-m-d H:i:s');
     $newId = 0; $newNo = ''; $newToken = '';
     for ($try = 0; $try < 5 && $newId === 0; $try++) {
@@ -274,6 +281,15 @@ $data = [
     'guardian_phone'    => $gTel,
 ];
 $varsBase = contract_vars($data, $stu);
+
+// 预收费监管超限拦截（sup_check_new 此前定义了却从未被调用，2026-12-18 接入生效）：
+// 单次 ≤N 课时 / ≤N 月 / ≤X 元 + 同学员 90 天累计参考线；超限请拆分为分期合同，
+// 或到「监管台账」页调整上限配置。月数按 start~end 现算（算不出时传 0，只做课时/金额检查）。
+require_once __DIR__ . '/../lib/supervise.php';
+$supMs1 = strtotime($startDate); $supMs2 = strtotime($endDate);
+$supMonths = ($supMs1 > 0 && $supMs2 > $supMs1) ? (int)ceil(($supMs2 - $supMs1) / (30 * 86400)) : 0;
+[$supOk] = sup_check_new($pdo, $studentId, $totalLesson, (float)$amount, $startDate, $supMonths);
+if (!$supOk) { header('Location: ' . $back('suplimit')); exit; }
 
 $newId = 0;
 $token = '';

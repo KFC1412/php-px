@@ -17,28 +17,44 @@ $back = function (string $msg = '', string $act = '', int $id = 0) {
     exit;
 };
 
-// ---------- 删除（GET + CSRF） ----------
-if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') {
-    csrf_check_get();
-    if (v_get('act', '', false) !== 'del') $back();
-    $id = v_get_int('id');
+// ---------- 仅接受 POST（删除也改为表单提交 + 二次密码） ----------
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') $back();
+csrf_check();
+
+/**
+ * 敏感操作二次校验：必须输入「当前登录管理员」自己的密码。
+ * 校验的是操作者身份，不是被编辑/删除账号的密码。
+ */
+function confirm_operator_password(PDO $pdo, int $myId, string $input, callable $back): void {
+    $input = (string)$input;
+    if ($input === '') { $back('badpwd'); }
+    $st = $pdo->prepare('SELECT password FROM users WHERE id=?');
+    $st->execute([$myId]);
+    $hash = (string)$st->fetchColumn();
+    if ($hash === '' || !password_verify($input, $hash)) $back('badpwd');
+}
+
+$act      = v_post('act', '', false);
+$id       = v_post_int('id');
+
+// 所有写操作都要二次密码确认
+confirm_operator_password($pdo, $myId, (string)($_POST['confirm_pwd'] ?? ''), $back);
+
+// ---------- 删除 ----------
+if ($act === 'del') {
     if ($id <= 0) $back();
     if ($id === $myId) $back('nodelete');
     $target = $pdo->prepare('SELECT role FROM users WHERE id=?');
     $target->execute([$id]);
     $role = (string)$target->fetchColumn();
     if ($role === 'super' && $superAlive() <= 1) $back('nodelete');
+    // 先给这个账号的历史操作日志「脱钩」（admin_id 置空），再删账号。
+    // 否则日志里的 admin_id 会指向不存在的用户，foreign_key_check 报孤儿，每日备份自检会一直标红。
+    $pdo->prepare('UPDATE operation_log SET admin_id=NULL WHERE admin_id=?')->execute([$id]);
     $pdo->prepare('DELETE FROM users WHERE id=?')->execute([$id]);
-    log_operation('管理员删除', '删除管理员ID=' . $id . ' 角色=' . $role);
+    log_operation('管理员删除', '删除管理员ID=' . $id . ' 角色=' . $role . '（已二次密码确认）');
     $back('delok');
 }
-
-// ---------- 新增 / 编辑（POST） ----------
-if ($_SERVER['REQUEST_METHOD'] !== 'POST') $back();
-csrf_check();
-
-$act      = v_post('act', '', false);
-$id       = v_post_int('id');
 $username = trim(v_post('username', '', false));
 $realname = trim(v_post('realname', '', false));
 $role     = v_post('role', 'custom', false);

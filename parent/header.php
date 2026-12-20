@@ -10,12 +10,17 @@ $nav = [
     'schedule.php' => '课表',
     'contract.php' => '合同',
     'notice.php'   => '通知',
+    'review.php'   => '点评与档案',
 ];
 // 未读通知红点
 $pdo = db();
 $unread = $pdo->prepare("SELECT COUNT(*) FROM notice_user WHERE student_id=? AND is_read=0");
 $unread->execute([$pa['student_id']]);
 $unreadCnt = (int)$unread->fetchColumn();
+
+// 多孩切换：同一监护人手机号下有几个孩子就列几个（v13）
+$kids = parent_kids($pdo, (int)$pa['student_id']);
+$hasMulti = count($kids) > 1;
 ?>
 <!DOCTYPE html>
 <html lang="zh-CN">
@@ -33,6 +38,16 @@ $unreadCnt = (int)$unread->fetchColumn();
     <div class="wrap" style="display:table;width:100%;table-layout:fixed">
         <span class="logo">家长端 · <?= xclean($pa['student_name']) ?><?= $pa['name'] !== '' ? '（' . xclean($pa['name']) . '）' : '' ?></span>
         <span class="menu">
+            <?php if ($hasMulti): ?>
+                <span style="display:inline-block;margin-right:8px">
+                    <select onchange="if(this.value)location.href=this.value" style="font-size:12px;padding:2px 4px">
+                        <?php foreach ($kids as $k): ?>
+                            <option value="<?= site_url('parent/switch.php?sid=' . (int)$k['id']) ?>"
+                                <?= (int)$k['id'] === (int)$pa['student_id'] ? 'selected' : '' ?>>切换孩子：<?= xclean($k['name']) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </span>
+            <?php endif; ?>
             <?php foreach ($nav as $f => $label): ?>
                 <a href="<?= site_url('parent/' . $f) ?>" style="<?= $f === $cur ? 'color:#ffd54f;font-weight:bold' : '' ?>">
                     <?= $label ?>

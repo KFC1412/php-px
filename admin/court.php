@@ -68,7 +68,7 @@ if ($act === 'add' || $act === 'edit') {
 }
 
 // 列表
-$courts = $pdo->query("SELECT * FROM court ORDER BY id ASC")->fetchAll();
+$courts = $pdo->query("SELECT * FROM court WHERE IFNULL(deleted_at,'') = '' ORDER BY id ASC")->fetchAll();
 ?>
 <div class="card">
     <h2>场地管理</h2>

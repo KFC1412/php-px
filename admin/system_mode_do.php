@@ -45,6 +45,23 @@ if ($mode === 'maintenance_schedule') {
     exit;
 }
 
+// ---------- 维护页自定义文案（标题 + 正文，留空即恢复默认） ----------
+if ($mode === 'maintenance_text') {
+    $titleRaw   = trim(v_post('title', '', false));
+    $messageRaw = trim(v_post('message', '', false));
+    // 前后端双重校验：表单 maxlength 是第一道，这里是第二道（超长直接拒绝，不截断静默丢数据）
+    if (mb_strlen($titleRaw, 'UTF-8') > 50 || mb_strlen($messageRaw, 'UTF-8') > 500) {
+        header('Location: ' . site_url('admin/system_mode.php?msg=err'));
+        exit;
+    }
+    $setCfg('maintenance_title', $titleRaw, '维护页自定义标题（空=默认「系统维护中」）');
+    $setCfg('maintenance_message', $messageRaw, '维护页自定义正文（空=默认，支持{site}占位符）');
+    log_operation('维护页文案', '已保存：标题=' . ($titleRaw !== '' ? $titleRaw : '(默认)')
+        . '，正文=' . ($messageRaw !== '' ? mb_substr($messageRaw, 0, 30, 'UTF-8') . (mb_strlen($messageRaw, 'UTF-8') > 30 ? '…' : '') : '(默认)'));
+    header('Location: ' . site_url('admin/system_mode.php?msg=ok'));
+    exit;
+}
+
 $value = v_post('value');
 $value = ($value === '1') ? '1' : '0';
 

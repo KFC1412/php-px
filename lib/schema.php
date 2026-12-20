@@ -177,6 +177,10 @@ function schema_core_ddl(): array {
             guardian_name     TEXT NOT NULL DEFAULT '',
             guardian_relation TEXT NOT NULL DEFAULT '',
             guardian_phone    TEXT NOT NULL DEFAULT '',
+            -- 健康告知（v13）：既往病史/过敏/不宜剧烈运动的疾病，入册前须监护人确认
+            health_note       TEXT NOT NULL DEFAULT '',
+            health_ack_at     TEXT NOT NULL DEFAULT '',
+            health_ack_by     TEXT NOT NULL DEFAULT '',
             created_at    TEXT    NOT NULL,
             updated_at    TEXT    NOT NULL
         )",
@@ -227,6 +231,7 @@ function schema_core_ddl(): array {
             status         INTEGER NOT NULL DEFAULT 1,
             maintain_start TEXT    NOT NULL DEFAULT '',
             maintain_end   TEXT    NOT NULL DEFAULT '',
+            cost_hour      REAL    NOT NULL DEFAULT 0,      -- 场地每小时成本（毛利核算用，v13）
             created_at     TEXT    NOT NULL
         )",
         "CREATE TABLE IF NOT EXISTS course (
@@ -301,6 +306,76 @@ function schema_core_ddl(): array {
             FOREIGN KEY (schedule_id) REFERENCES schedule(id),
             FOREIGN KEY (student_id) REFERENCES student(id)
         )",
+        // ---------- v13 新增：排课协作与学员安全 ----------
+        // 教练可用时段（kind=1：每周可排时段；kind=2：特定日期整日不可排）
+        // 排课页据此把「该教练有空」的时段标绿，并把不可排日期标红，减少人工比对。
+        "CREATE TABLE IF NOT EXISTS coach_avail (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            coach_id   INTEGER NOT NULL,
+            kind       INTEGER NOT NULL DEFAULT 1,          -- 1 每周可排 2 特定日期不可排
+            weekday    INTEGER NOT NULL DEFAULT 0,          -- 1=周一 … 7=周日（kind=1 有效）
+            day        TEXT    NOT NULL DEFAULT '',         -- YYYY-MM-DD（kind=2 有效）
+            start_time TEXT    NOT NULL DEFAULT '09:00',    -- HH:MM
+            end_time   TEXT    NOT NULL DEFAULT '22:00',
+            note       TEXT    NOT NULL DEFAULT '',
+            created_at TEXT    NOT NULL,
+            FOREIGN KEY (coach_id) REFERENCES coach(id)
+        )",
+        "CREATE INDEX IF NOT EXISTS idx_coach_avail ON coach_avail(coach_id, kind)",
+        // 学员自助补课：以前补课全靠管理员点「找空位」再打电话，学员端只能被动等待。
+        // 现在学员自己挑时段提交申请，管理员一键通过即可占位（仍要人工确认，避免超员）。
+        "CREATE TABLE IF NOT EXISTS makeup_book (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            student_id  INTEGER NOT NULL,
+            leave_id    INTEGER NOT NULL DEFAULT 0,         -- 关联请假单（0=未走请假，单纯想加课）
+            schedule_id INTEGER NOT NULL,                   -- 申请的补课排课
+            status      INTEGER NOT NULL DEFAULT 0,         -- 0待确认 1已通过 2已拒绝 3已取消
+            remark      TEXT    NOT NULL DEFAULT '',        -- 学员填写的说明
+            audit_by    TEXT    NOT NULL DEFAULT '',
+            audit_at    TEXT    NOT NULL DEFAULT '',
+            audit_note  TEXT    NOT NULL DEFAULT '',
+            created_at  TEXT    NOT NULL,
+            FOREIGN KEY (student_id) REFERENCES student(id),
+            FOREIGN KEY (schedule_id) REFERENCES schedule(id)
+        )",
+        "CREATE INDEX IF NOT EXISTS idx_makeup_status ON makeup_book(status, created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_makeup_stu ON makeup_book(student_id, status)",
+        // 学员材料归档：体检表、保险单、免责声明等纸质件以前只能堆在抽屉里，出事时找不到
+        "CREATE TABLE IF NOT EXISTS student_file (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            student_id  INTEGER NOT NULL,
+            title       TEXT    NOT NULL DEFAULT '',
+            category    TEXT    NOT NULL DEFAULT '其他',    -- 体检表/保险单/免责声明/证件/其他
+            path        TEXT    NOT NULL DEFAULT '',        -- upload/ 下的相对路径
+            size        INTEGER NOT NULL DEFAULT 0,
+            mime        TEXT    NOT NULL DEFAULT '',
+            note        TEXT    NOT NULL DEFAULT '',
+            created_by  TEXT    NOT NULL DEFAULT '',
+            created_at  TEXT    NOT NULL,
+            deleted_at  TEXT    NOT NULL DEFAULT '',
+            deleted_by  TEXT    NOT NULL DEFAULT '',
+            FOREIGN KEY (student_id) REFERENCES student(id)
+        )",
+        "CREATE INDEX IF NOT EXISTS idx_stu_file ON student_file(student_id)",
+        // 上课异常（扭伤、磕碰等）：运动培训最主要的纠纷来源，必须有记录+家长知情确认
+        "CREATE TABLE IF NOT EXISTS injury_log (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            student_id  INTEGER NOT NULL,
+            schedule_id INTEGER NOT NULL DEFAULT 0,
+            coach_id    INTEGER NOT NULL DEFAULT 0,
+            happen_at   TEXT    NOT NULL DEFAULT '',
+            level       INTEGER NOT NULL DEFAULT 1,         -- 1轻微 2需就医 3较严重
+            detail      TEXT    NOT NULL,                   -- 情况描述
+            handle      TEXT    NOT NULL DEFAULT '',        -- 现场处置
+            ack_status  INTEGER NOT NULL DEFAULT 0,         -- 0待家长确认 1已确认
+            ack_name    TEXT    NOT NULL DEFAULT '',
+            ack_at      TEXT    NOT NULL DEFAULT '',
+            ack_note    TEXT    NOT NULL DEFAULT '',
+            created_by  TEXT    NOT NULL DEFAULT '',
+            created_at  TEXT    NOT NULL,
+            FOREIGN KEY (student_id) REFERENCES student(id)
+        )",
+        "CREATE INDEX IF NOT EXISTS idx_injury_stu ON injury_log(student_id, happen_at)",
         // 退费申请：把「谁申请、谁审批、退了多少钱、对应哪笔财务」留成一条可追溯的链。
         // 以前管理员在财务页直接退费，事后只有一条 finance 记录，查不出审批人。
         "CREATE TABLE IF NOT EXISTS refund_apply (
@@ -311,12 +386,15 @@ function schema_core_ddl(): array {
             lessons     INTEGER NOT NULL DEFAULT 0,
             pay_type    TEXT    NOT NULL DEFAULT '微信',
             reason      TEXT    NOT NULL DEFAULT '',
+            cause       TEXT    NOT NULL DEFAULT '',         -- 原因标签（v13）：搬家/伤病/时间冲突/价格/换机构/其他
             status      INTEGER NOT NULL DEFAULT 0,          -- 0待审 1已退款 2已驳回 3已撤销
             apply_by    TEXT    NOT NULL DEFAULT '',
             apply_at    TEXT    NOT NULL,
             audit_by    TEXT    NOT NULL DEFAULT '',
             audit_at    TEXT    NOT NULL DEFAULT '',
             audit_note  TEXT    NOT NULL DEFAULT '',
+            second_by   TEXT    NOT NULL DEFAULT '',         -- 大额退费第二复核人（v13）
+            second_at   TEXT    NOT NULL DEFAULT '',
             finance_id  INTEGER NOT NULL DEFAULT 0,          -- 通过后生成的 finance 记录ID
             created_at  TEXT    NOT NULL,
             FOREIGN KEY (student_id) REFERENCES student(id)
@@ -332,6 +410,41 @@ function schema_core_ddl(): array {
             created_at  TEXT    NOT NULL,
             FOREIGN KEY (student_id) REFERENCES student(id)
         )",
+        // ---------- v14 新增 ----------
+        // 机构支出登记：房租、水电、器材、宣传等「非课酬类」开销。与课酬（coach_settle）分开记，
+        // 月度损益 = 财务收入 − 课酬支出 − 其他支出，全部现算不落冗余汇总。
+        "CREATE TABLE IF NOT EXISTS expense (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            category    TEXT    NOT NULL DEFAULT '其他',     -- 房租/水电/器材/宣传/工资/其他
+            amount      REAL    NOT NULL,                     -- 金额（元，正数）
+            expense_date TEXT   NOT NULL,                    -- 发生日期 YYYY-MM-DD
+            pay_type    TEXT    NOT NULL DEFAULT '银行转账', -- 银行转账/现金/微信/支付宝
+            remark      TEXT    NOT NULL DEFAULT '',
+            created_by  TEXT    NOT NULL DEFAULT '',
+            created_at  TEXT    NOT NULL
+        )",
+        "CREATE INDEX IF NOT EXISTS idx_expense_date ON expense(expense_date)",
+        // 月结锁定：一旦某个月「结账」，该月内的财务流水与课时流水不允许再增删改。
+        // ymonth 唯一（跨年也唯一），snapshot_json 存结账时的汇总快照，便于事后复核。
+        "CREATE TABLE IF NOT EXISTS month_close (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            ymonth        TEXT    NOT NULL UNIQUE,            -- YYYY-MM
+            closed_by     TEXT    NOT NULL DEFAULT '',
+            closed_at     TEXT    NOT NULL DEFAULT '',
+            remark        TEXT    NOT NULL DEFAULT '',
+            snapshot_json TEXT    NOT NULL DEFAULT ''
+        )",
+        // 凭证打印留痕：谁、什么时间、打了哪张凭证、第几次打。重复打印会在凭证上标「重打」。
+        "CREATE TABLE IF NOT EXISTS print_log (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            doc_type    TEXT    NOT NULL DEFAULT '',          -- receipt / cert / report
+            doc_id      INTEGER NOT NULL DEFAULT 0,
+            doc_no      TEXT    NOT NULL DEFAULT '',          -- 凭证编号（与打印出来的编号一致）
+            printed_by  TEXT    NOT NULL DEFAULT '',
+            printed_at  TEXT    NOT NULL,
+            ip          TEXT    NOT NULL DEFAULT ''
+        )",
+        "CREATE INDEX IF NOT EXISTS idx_print_doc ON print_log(doc_type, doc_id)",
         "CREATE TABLE IF NOT EXISTS operation_log (
             id           INTEGER PRIMARY KEY AUTOINCREMENT,
             admin_id     INTEGER,
@@ -414,6 +527,7 @@ function schema_core_ddl(): array {
             coach_ids   TEXT    NOT NULL DEFAULT '',
             student_id  INTEGER NOT NULL,
             student_ids TEXT    NOT NULL DEFAULT '',
+            class_id    INTEGER NOT NULL DEFAULT 0,   -- 班级课标记（成员展开写进 student_ids）
             court_id    INTEGER NOT NULL,
             course_id   INTEGER NOT NULL,
             remark      TEXT    NOT NULL DEFAULT '',
@@ -444,6 +558,20 @@ function schema_core_ddl(): array {
             first_at    TEXT    NOT NULL,
             last_at     TEXT    NOT NULL,
             UNIQUE (schedule_id, student_id)
+        )",
+        // 扫码诊断（P2）：只存统计维度，绝不存二维码原文/令牌（防泄漏）。
+        // 每次取景会话结束上报一条：成功/失败、失败原因、分辨率、帧数、设备类型。
+        "CREATE TABLE IF NOT EXISTS scan_diag (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            result      TEXT    NOT NULL,                 -- success / fail
+            reason      TEXT    NOT NULL DEFAULT '',      -- notoken/notsign/timeout/abort 等
+            video_size  TEXT    NOT NULL DEFAULT '',      -- 取景分辨率 1920x1080
+            frames      INTEGER NOT NULL DEFAULT 0,
+            fps         INTEGER NOT NULL DEFAULT 0,
+            cost_ms     INTEGER NOT NULL DEFAULT 0,       -- 单帧解码耗时
+            native      INTEGER NOT NULL DEFAULT 0,       -- 是否用原生解码器
+            device      TEXT    NOT NULL DEFAULT '',      -- 设备类型 mobile/desktop（粗略 UA）
+            created_at  TEXT    NOT NULL
         )",
         // ====================================================================
         // Supabase 远程同步（lib/sync.php）用的 3 张辅助表。
@@ -715,6 +843,118 @@ END;",
         // 合同到期提醒（仪表盘 + cron/contract_alert.php）按「状态 + 到期时间」筛，
         // 单列 idx_contract_status 只能筛状态，到期时间还得逐行比；合成索引可整段走索引范围扫描。
         "CREATE INDEX IF NOT EXISTS idx_contract_status_expire ON contract(status, expire_at)",
+
+        // ═══════════════ SCHEMA_VER=11（2026-12-16）新增 ═══════════════
+
+        // 学员成长档案：一次评估一行。体测数值 + 技术等级（tech 存 JSON：{"正手高远球":"B","步法":"C"}）
+        // ⚠️ 不做「成长曲线物化表」：曲线用 SELECT eval_date, 指标 现算，避免同一份数据两处维护。
+        "CREATE TABLE IF NOT EXISTS student_eval (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            student_id  INTEGER NOT NULL,
+            eval_date   TEXT    NOT NULL,
+            height      REAL    NOT NULL DEFAULT 0,   -- 身高 cm
+            weight      REAL    NOT NULL DEFAULT 0,   -- 体重 kg
+            grip        REAL    NOT NULL DEFAULT 0,   -- 握力 kg
+            jump        REAL    NOT NULL DEFAULT 0,   -- 立定跳远 cm
+            shuttle     REAL    NOT NULL DEFAULT 0,   -- 往返跑 秒（越小越好）
+            tech        TEXT    NOT NULL DEFAULT '',  -- 技术等级 JSON
+            comment     TEXT    NOT NULL DEFAULT '',  -- 教练评语
+            coach_id    INTEGER NOT NULL DEFAULT 0,
+            photos      TEXT    NOT NULL DEFAULT '',  -- 附件文件名，逗号分隔（≤20KB 图）
+            created_by  TEXT    NOT NULL DEFAULT '',
+            source_review_id INTEGER NOT NULL DEFAULT 0,  -- 来自哪条课后点评（0=独立录入）
+            created_at  TEXT    NOT NULL,
+            deleted_at  TEXT    NOT NULL DEFAULT '',
+            deleted_by  TEXT    NOT NULL DEFAULT '',
+            FOREIGN KEY (student_id) REFERENCES student(id)
+        )",
+        "CREATE INDEX IF NOT EXISTS idx_eval_student ON student_eval(student_id, eval_date DESC)",
+
+        // 课后点评：每节课每位学员一条（UNIQUE 保证重复「标记已上完」不会刷出两条）。
+        // status 0=待教练填写 1=已填写（家长端可见）；score 由家长/学员打分，1~5，0=未评。
+        "CREATE TABLE IF NOT EXISTS lesson_review (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            schedule_id INTEGER NOT NULL,
+            student_id  INTEGER NOT NULL,
+            coach_id    INTEGER NOT NULL DEFAULT 0,
+            content     TEXT    NOT NULL DEFAULT '',
+            tags        TEXT    NOT NULL DEFAULT '',   -- 点评标签，逗号分隔
+            status      INTEGER NOT NULL DEFAULT 0,
+            score       INTEGER NOT NULL DEFAULT 0,
+            score_by    TEXT    NOT NULL DEFAULT '',   -- parent / student
+            score_at    TEXT    NOT NULL DEFAULT '',
+            ack_at      TEXT    NOT NULL DEFAULT '',   -- 家长「已阅」时间
+            ack_by      TEXT    NOT NULL DEFAULT '',   -- 家长姓名
+            parent_msg  TEXT    NOT NULL DEFAULT '',   -- 家长回执留言
+            follow_status INTEGER NOT NULL DEFAULT 0,   -- 低分跟进：0 无需跟进 1 待跟进 2 已跟进
+            follow_note TEXT    NOT NULL DEFAULT '',   -- 跟进结论（谁联系了、结果如何）
+            follow_at   TEXT    NOT NULL DEFAULT '',
+            follow_by   TEXT    NOT NULL DEFAULT '',
+            created_at  TEXT    NOT NULL,
+            updated_at  TEXT    NOT NULL DEFAULT '',
+            UNIQUE (schedule_id, student_id)
+        )",
+        "CREATE INDEX IF NOT EXISTS idx_review_student ON lesson_review(student_id, id DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_review_status ON lesson_review(status)",
+        "CREATE INDEX IF NOT EXISTS idx_review_coach ON lesson_review(coach_id)",
+
+        // 请假规则（单行表，id 恒为 1）：每月可请假次数、须提前小时数、补课有效期天数
+        "CREATE TABLE IF NOT EXISTS leave_policy (
+            id            INTEGER PRIMARY KEY CHECK (id = 1),
+            monthly_quota INTEGER NOT NULL DEFAULT 4,
+            ahead_hours   INTEGER NOT NULL DEFAULT 2,
+            makeup_days   INTEGER NOT NULL DEFAULT 30,
+            updated_at    TEXT    NOT NULL DEFAULT '',
+            updated_by    TEXT    NOT NULL DEFAULT ''
+        )",
+        "INSERT OR IGNORE INTO leave_policy(id,monthly_quota,ahead_hours,makeup_days) VALUES(1,4,2,30)",
+
+
+        // 预收费监管台账：合同金额进监管账户、按课时核销支出、退款划出，逐笔留痕。
+        // type 1=存入 2=核销支出 3=退款划出；金额一律正数，方向由 type 决定。
+        "CREATE TABLE IF NOT EXISTS supervise_flow (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            contract_id INTEGER NOT NULL DEFAULT 0,
+            student_id  INTEGER NOT NULL DEFAULT 0,
+            type        INTEGER NOT NULL DEFAULT 1,
+            amount      REAL    NOT NULL DEFAULT 0,
+            happen_at   TEXT    NOT NULL DEFAULT '',
+            account     TEXT    NOT NULL DEFAULT '',
+            voucher     TEXT    NOT NULL DEFAULT '',
+            remark      TEXT    NOT NULL DEFAULT '',
+            created_by  TEXT    NOT NULL DEFAULT '',
+            created_at  TEXT    NOT NULL
+        )",
+        "CREATE INDEX IF NOT EXISTS idx_sv_contract ON supervise_flow(contract_id)",
+        "CREATE INDEX IF NOT EXISTS idx_sv_time ON supervise_flow(happen_at)",
+
+        // 班级（把一组学员保存成可复用的分组，排课时展开成员到 schedule.student_ids）
+        "CREATE TABLE IF NOT EXISTS class_group (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            name        TEXT    NOT NULL,                  -- 班级名称，如「周六上午初级班」
+            course_id   INTEGER NOT NULL DEFAULT 0,        -- 关联课程 0=不限
+            coach_id    INTEGER NOT NULL DEFAULT 0,        -- 默认教练（排课时可改）0=不限
+            level       TEXT    NOT NULL DEFAULT '',       -- 级别标签
+            capacity    INTEGER NOT NULL DEFAULT 0,        -- 人数上限 0=不限
+            status      INTEGER NOT NULL DEFAULT 1,        -- 1启用 0停用
+            remark      TEXT    NOT NULL DEFAULT '',
+            created_at  TEXT    NOT NULL,
+            deleted_at  TEXT    NOT NULL DEFAULT '',       -- 软删
+            deleted_by  INTEGER NOT NULL DEFAULT 0
+        )",
+        "CREATE INDEX IF NOT EXISTS idx_class_status ON class_group(status, id)",
+        // 班级成员：多对多，一个学员可进多个班；软删班级后成员保留
+        "CREATE TABLE IF NOT EXISTS class_member (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            class_id    INTEGER NOT NULL,
+            student_id  INTEGER NOT NULL,
+            joined_at   TEXT    NOT NULL,
+            UNIQUE (class_id, student_id),
+            FOREIGN KEY (class_id) REFERENCES class_group(id),
+            FOREIGN KEY (student_id) REFERENCES student(id)
+        )",
+        "CREATE INDEX IF NOT EXISTS idx_cm_class ON class_member(class_id)",
+        "CREATE INDEX IF NOT EXISTS idx_cm_student ON class_member(student_id)",
     ], sync_queue_ddl());
 }
 
@@ -739,6 +979,8 @@ function ensure_schema(PDO $pdo): void {
         if (!$have) return;                       // 表还不存在，交给第 3 步的建表语句
         foreach ($want as $col => $ddl) {
             if (!in_array($col, $have, true)) {
+                // safe: 表名/列名/DDL 全部来自本文件 $addCol() 的硬编码白名单，非用户输入；
+                //       SQLite 的 ALTER TABLE 不支持占位符替换标识符，只能拼接。
                 try { $pdo->exec("ALTER TABLE {$table} ADD COLUMN {$col} {$ddl}"); } catch (PDOException $e) { }
             }
         }
@@ -754,6 +996,12 @@ function ensure_schema(PDO $pdo): void {
         // ⚠️ 默认必须是 0：这个开关一旦默认开着，学员在学员端点一下就签到，
         //    教练出示的二维码与签到码就完全失去意义（教练也就无从确认学员是否到场）。
         'direct_sign' => "INTEGER NOT NULL DEFAULT 0",
+        // 班级课标记：选班级排课时记下 class_id，成员仍展开写进 student_ids（学员端/签到/考勤全兼容）
+        'class_id' => "INTEGER NOT NULL DEFAULT 0",
+    ]);
+    // 排课模板：班级课标记
+    $addCol('schedule_template', [
+        'class_id' => "INTEGER NOT NULL DEFAULT 0",
     ]);
     // 教练表：password/updated_at 是「教练可登录」时新增的（老库完全没有这两列），
     // hour_rate 是课酬结算用的课时费单价快照来源。
@@ -857,6 +1105,82 @@ function ensure_schema(PDO $pdo): void {
         'contract_id' => "INTEGER NOT NULL DEFAULT 0",
         'lessons'     => "INTEGER NOT NULL DEFAULT 0",
     ]);
+
+    // ---------- 2.1) SCHEMA_VER=11：软删除列（回收站） ----------
+    // 只给「主数据 + 内容」加软删；lesson_log / finance / attendance 这类流水不加 ——
+    // remain_lesson 由 lesson_log 的 DELETE 触发器回算，软删流水会让回算永远不触发，账就歪了。
+    $trashCols = [
+        'deleted_at' => "TEXT NOT NULL DEFAULT ''",
+        'deleted_by' => "TEXT NOT NULL DEFAULT ''",
+    ];
+    foreach (['student', 'coach', 'course', 'court', 'schedule', 'contract', 'message',
+              'web_content', 'web_file', 'trial_book', 'notice_user', 'student_eval', 'lesson_review'] as $trashTable) {
+        $addCol($trashTable, $trashCols);
+    }
+
+    // 体验课转化漏斗：来源渠道、到访、成交，三个时间点串起来才算得出转化率
+    $addCol('trial_book', [
+        'source'      => "TEXT NOT NULL DEFAULT ''",   // 渠道：地推/转介绍/朋友圈/搜索/其他
+        'visit_at'    => "TEXT NOT NULL DEFAULT ''",   // 实际到访时间（空=未到访）
+        'convert_at'  => "TEXT NOT NULL DEFAULT ''",    // 成交时间（空=未成交）
+        'student_id'  => "INTEGER NOT NULL DEFAULT 0", // 成交后对应的学员
+        'follow_note' => "TEXT NOT NULL DEFAULT ''",   // 跟进记录
+        'owner'       => "TEXT NOT NULL DEFAULT ''",   // 跟进人（管理员账号）
+    ]);
+
+    // 操作日志前后对照：只记「改成了什么」才追得了责
+    $addCol('operation_log', [
+        'before_json' => "TEXT NOT NULL DEFAULT ''",
+        'after_json'  => "TEXT NOT NULL DEFAULT ''",
+        'target'      => "TEXT NOT NULL DEFAULT ''",   // 对象标识，如 contract:12
+        'ip'          => "TEXT NOT NULL DEFAULT ''",
+    ]);
+
+    // ---------- 2.2) SCHEMA_VER=12（2026-12-16）：点评跟进闭环 + 档案来源点评 ----------
+    // 低分点评不能只发一条消息就算完：要能看出「谁跟进了、结果如何」，所以单开一套字段。
+    $addCol('lesson_review', [
+        'follow_status' => "INTEGER NOT NULL DEFAULT 0",  // 0 无需跟进 1 待跟进 2 已跟进
+        'follow_note'   => "TEXT NOT NULL DEFAULT ''",
+        'follow_at'     => "TEXT NOT NULL DEFAULT ''",
+        'follow_by'     => "TEXT NOT NULL DEFAULT ''",
+    ]);
+    // 成长档案可选「来自哪条点评」，避免同一节课的观察被重复录两遍
+    $addCol('student_eval', [
+        'source_review_id' => "INTEGER NOT NULL DEFAULT 0",
+    ]);
+
+    // ---------- 2.3) SCHEMA_VER=13（2026-12-16）：运营与安全补强 ----------
+    // 学员健康告知：运动培训必须知道孩子有没有哮喘、心脏病、过敏，入册时由监护人确认。
+    $addCol('student', [
+        'health_note'   => "TEXT NOT NULL DEFAULT ''",
+        'health_ack_at' => "TEXT NOT NULL DEFAULT ''",
+        'health_ack_by' => "TEXT NOT NULL DEFAULT ''",
+    ]);
+    // 退费原因标签 + 大额退费第二人复核
+    $addCol('refund_apply', [
+        'cause'     => "TEXT NOT NULL DEFAULT ''",
+        'second_by' => "TEXT NOT NULL DEFAULT ''",
+        'second_at' => "TEXT NOT NULL DEFAULT ''",
+    ]);
+    // 场地小时成本：课程毛利要靠「教练课酬 + 场地成本」从学费里扣出来
+    $addCol('court', [
+        'cost_hour' => "REAL NOT NULL DEFAULT 0",
+    ]);
+    // 退费原因标签的统计索引（按月归因、按标签分布都用得到）
+    try { $pdo->exec("CREATE INDEX IF NOT EXISTS idx_refund_cause ON refund_apply(cause)"); } catch (PDOException $e) { }
+
+    // ---------- 2.4) SCHEMA_VER=14（2026-12-17）：运营与管理闭环 ----------
+    // 学员来源渠道（老生转介绍/地推/线上…），用于「学员来源报表」与转化分析
+    $addCol('student', [
+        'source' => "TEXT NOT NULL DEFAULT ''",
+    ]);
+    // 教练已阅读并确认健康告知：教练上课前必须看过病史/过敏，谁看的、什么时候看的要留痕
+    $addCol('student', [
+        'health_coach_by' => "TEXT NOT NULL DEFAULT ''",
+        'health_coach_at' => "TEXT NOT NULL DEFAULT ''",
+    ]);
+    try { $pdo->exec("CREATE INDEX IF NOT EXISTS idx_student_source ON student(source)"); } catch (PDOException $e) { }
+    try { $pdo->exec("CREATE INDEX IF NOT EXISTS idx_print_doc ON print_log(doc_type, doc_id)"); } catch (PDOException $e) { }
 
     // ---------- 3) 完整 DDL 自愈（不依赖 db/init.sql 是否为最新版本） ----------
     // schema_core_ddl() 是 schema 的 PHP 版真源：表 + 索引 + 触发器一次补齐。

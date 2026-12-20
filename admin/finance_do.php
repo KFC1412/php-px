@@ -5,6 +5,7 @@
 //   退费：finance新增退费 → lesson_log新增退费返还流水(change_num=负) → 触发器自动扣减课时
 require_once __DIR__ . '/../auth.php';
 require_once __DIR__ . '/../lib/contract.php';
+require_once __DIR__ . '/../lib/month_close.php';
 require_admin_login();
 $pdo = db();
 $admin = current_admin();
@@ -28,6 +29,19 @@ if (!v_all([
     v_in($payType, ['微信', '现金', '支付宝', '银行转账']), v_len($remark, 0, 200),
 ])) {
     header('Location: ' . site_url('admin/finance.php?act=' . $act . '&msg=err'));
+    exit;
+}
+
+// 表单一次性 nonce：同一 token 只允许提交一次（防双标签页并发 / 刷新后重放），失败回录入页提示
+// 此处 $act 已被上面 v_all 限定为 pay|refund，拼进跳转 URL 是安全的
+if (!form_nonce_check('finance', (string)($_POST['form_nonce'] ?? ''))) {
+    header('Location: ' . site_url('admin/finance.php?act=' . $act . '&msg=expired'));
+    exit;
+}
+
+// 月结锁定（v14）：当月已结账 → 拒绝再写入财务/课时流水（只能反结账后更正）
+if (mc_is_locked($pdo, date('Y-m'))) {
+    header('Location: ' . site_url('admin/finance.php?msg=locked'));
     exit;
 }
 
@@ -108,6 +122,30 @@ try {
     $pdo->prepare("INSERT INTO lesson_log(student_id,schedule_id,contract_id,change_num,type,remark,created_by,created_at) VALUES(?,NULL,?,?,?,?,?,?)")
         ->execute([$studentId, $contractId, $changeNum, $logType, $logRemark, $admin['username'], $now]);
 
+    // 监管台账联动（与财务流水同事务、同生共死；失败不阻断，只记提示进操作日志）：
+    //   缴费 → 自动记「存入」（2026-12-18 新增：此前缴费从不写台账，导致对账页每笔缴费都报「少记」）
+    //   退费 → 自动冲减（原有）；散单（contract_id=0）不关合同，台账以合同为单位，跳过
+    $supTip = '';
+    if ($contractId > 0) {
+        require_once __DIR__ . '/../lib/supervise.php';
+        if ($act === 'pay') {
+            $sr = sup_add($pdo, [
+                'type' => 1, 'amount' => $amount, 'contract_id' => $contractId, 'student_id' => $studentId,
+                'happen_at' => date('Y-m-d'), 'account' => sup_config()['account'], 'voucher' => '',
+                'remark' => '缴费自动入账：' . $logRemark,
+            ], $admin['username']);
+            // 超合同金额（超收）等校验会被 sup_add 拒绝 —— 财务允许超收、台账不允许，差额留给对账页提示
+            if (!empty($sr[0])) $supTip = ' 监管台账存入=' . number_format($amount, 2);
+            else $supTip = ' 监管台账入账失败：' . (string)($sr[1] ?? '');
+        } else {
+            $sr = sup_auto_refund($pdo, $contractId, $amount, $admin['username'], '退费冲减（财务直接退费）');
+            if (!empty($sr['ok'])) $supTip = ' 监管台账冲减=' . number_format((float)$sr['amount'], 2);
+            elseif (($sr['code'] ?? '') === 'dup') $supTip = ' 监管台账此前已冲减';
+            elseif (($sr['code'] ?? '') === 'nobal') $supTip = ' 该合同未纳入监管，未冲减';
+            else $supTip = ' 监管台账冲减失败：' . (string)($sr['msg'] ?? '');
+        }
+    }
+
     $pdo->commit();
 } catch (PDOException $e) {
     $pdo->rollBack();
@@ -116,7 +154,7 @@ try {
 }
 
 log_operation($finType . '录入', "学员=" . $stu['name'] . " ID={$studentId} 金额={$amount} 课时={$changeNum}"
-    . ($contract ? " 合同={$contract['no']}(ID={$contractId})" : " 合同=散单"));
+    . ($contract ? " 合同={$contract['no']}(ID={$contractId})" : " 合同=散单") . ($supTip ?? ''));
 notice_to_student($studentId, $finType . '已录入',
     $finType . '金额 ¥' . number_format($amount,2) . '，课时变动 ' . ($changeNum>0?'+':'') . $changeNum
     . ($contract ? '（对应合同 ' . $contract['no'] . '）' : '') . '，请前往「缴费记录」查看。', true);

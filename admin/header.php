@@ -2,6 +2,11 @@
 // 管理员后台公共头部 - 强制登录校验+左侧菜单+顶部导航
 require_once __DIR__ . '/../auth.php';
 require_admin_login();
+// 无 cron 环境（如 InfinityFree 免费版）的兜底：请求收尾时每天触发一次预警扫描
+if (!defined('CRON_TRIGGER_OFF')) {
+    require_once __DIR__ . '/../lib/cron_trigger.php';
+    cron_trigger_register();
+}
 $admin = current_admin();
 $cur = basename($_SERVER['SCRIPT_NAME']);
 $_siteName = site_config('site_name') ?: '羽毛球培训管理系统';
@@ -12,6 +17,9 @@ $navGroups = [
         'title' => '概览', 'open' => true,
         'items' => [
             'index.php' => '仪表盘',
+            'search.php' => '全局搜索',
+            'inbox.php' => '消息中心',
+            'calendar.php' => '预约看板',
         ],
     ],
     'people' => [
@@ -23,7 +31,14 @@ $navGroups = [
             'court.php'    => '场地管理',
             // 排课模板已并入排课管理（内部标签切换）
             'schedule_hub.php' => '排课管理',
+            'classes.php'  => '班级编排',
             'leave.php'    => '请假审核',
+            'makeup.php'   => '补课申请',   // v13：学员自助提交的补课申请确认
+            'review.php'   => '课后点评',
+            'student_eval.php' => '成长档案',
+            'injury.php'   => '异常记录',      // v13：上课伤病/异常留痕 + 家长确认
+            'student_file.php' => '材料归档',  // v13：体检表/保险单等敏感材料
+            'student_import.php' => '批量导入学员', // v14：CSV 批量开通学员账号
         ],
     ],
     'finance' => [
@@ -35,8 +50,13 @@ $navGroups = [
             'refund.php'       => '退费申请',
             'tax.php'          => '税务申报',
             'coach_settle.php' => '课酬结算',
+            'expense.php'      => '支出登记',      // v14：房租/水电/器材等非课酬支出
+            'month_close.php'  => '月结锁定',      // v14：封账，锁定后该月流水不可再改
+            'print_log.php'    => '打印留痕',      // v14：收据/证明/成长报告的打印记录
             'lesson_log.php'   => '课时流水',
+            'supervise.php'    => '监管台账',
             'report.php'       => '经营报表',
+            'export_hub.php'   => '导出中心',
         ],
     ],
     'ops' => [
@@ -46,6 +66,7 @@ $navGroups = [
             'mail.php'          => '邮件通知',
             'message_admin.php' => '留言管理',
             'trial_admin.php'   => '体验预约',
+            'scan_diag.php'     => '扫码诊断',
         ],
     ],
     'system' => [
@@ -54,6 +75,10 @@ $navGroups = [
             'site_config.php'  => '基础信息',
             'web_config.php'   => '内容配置',
             'operation_log.php'=> '操作日志',
+            'timeline.php'     => '操作回放',
+            'health_check.php' => '数据体检',
+            'host_check.php'   => '环境自检',
+            'recycle.php'      => '回收站',
             'backup.php'       => '数据库备份',
             'supabase.php'     => '云端同步',
             'db_admin.php'     => '数据库管理',
@@ -166,6 +191,9 @@ foreach ($navGroups as $gid => $g) {
     <div class="wrap" style="display:table;width:100%;table-layout:fixed">
         <span class="logo">后台管理 · <?= xclean($admin['realname'] ?: $admin['username']) ?></span>
         <span class="menu">
+            <form method="get" action="<?= site_url('admin/search.php') ?>" style="display:inline-block;margin:0 8px 0 0">
+                <input type="text" name="q" id="globalSearch" placeholder="搜索… /" style="width:150px;padding:4px 8px;border:1px solid #555;border-radius:4px;background:#333;color:#fff;font-size:12px" aria-label="全局搜索">
+            </form>
             <a href="<?= site_url('index.php') ?>" target="_blank">查看前台</a>
             <a href="<?= site_url('admin/logout.php') ?>" style="color:#ffd54f">退出</a>
         </span>
@@ -187,7 +215,8 @@ foreach ($navGroups as $gid => $g) {
             $visible = [];
             foreach ($g['items'] as $f => $label) {
                 $np = admin_page_perm($f);
-                if ($np !== '' && !admin_can($np)) continue;
+                if ($np === '@deny') continue;                    // 未登记权限的页面不显示
+                if ($np !== '@public' && !admin_can($np)) continue;
                 $visible[$f] = $label;
             }
             if (!$visible) continue;
@@ -296,6 +325,8 @@ foreach ($navGroups as $gid => $g) {
 /* 内嵌模式（统一入口的 iframe）：仅在 <html class="embed-mode"> 时隐藏侧栏。
    ⚠️ 规则必须带 .embed-mode 前缀：无条件的 .admin-side{display:none} 会让外层导航也消失。 */
 html.embed-mode .admin-side { display: none !important; }
+/* iframe 内不再重复显示顶栏（外层统一页已有顶栏），否则视觉上像「只有顶栏没有正文」 */
+html.embed-mode .topbar { display: none !important; }
 html.embed-mode .admin-main { display: block !important; width: 100% !important; padding: 0 !important; }
 html.embed-mode .admin-main .wrap { padding: 0 !important; }
 html.embed-mode .footer { margin-top: 20px; padding-top: 12px; border-top: 1px solid #eef0f2; }
@@ -306,6 +337,14 @@ html.embed-mode .footer { margin-top: 20px; padding-top: 12px; border-top: 1px s
 try {
   if (window.self !== window.top) document.documentElement.className += ' embed-mode';
 } catch (e) { }
+// 全局快捷键：按 / 聚焦顶部搜索框（在输入框内时不拦截，避免影响正常打字）
+document.addEventListener('keydown', function (e) {
+  if (e.key !== '/' || e.ctrlKey || e.altKey || e.metaKey) return;
+  var t = e.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+  var box = document.getElementById('globalSearch');
+  if (box) { e.preventDefault(); box.focus(); box.select(); }
+});
 </script>
 <div class="admin-main">
 <div class="wrap">

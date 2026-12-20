@@ -2,7 +2,9 @@
 // 管理员请假审核列表（支持按学员过滤）
 require_once __DIR__ . '/header.php';
 require_once __DIR__ . '/../lib/leave_audit.php';   // leave_makeup_meta()：补课状态文案口径
+require_once __DIR__ . '/../lib/leave_policy.php';  // 请假规则配置
 $pdo = db();
+$policy = policy_get($pdo);
 $statusFilter = $_GET['status'] ?? '';
 $stuFilter = (int)($_GET['student_id'] ?? 0);
 $auditMap = [0=>'待审', 1=>'通过', 2=>'驳回'];
@@ -123,5 +125,30 @@ if ($stuFilter > 0) {
             </tr>
         <?php endforeach; endif; ?>
     </table></div>
+</div>
+
+<div class="card">
+    <h3>请假规则</h3>
+    <?= msg_html('admin.leave') ?>
+    <form action="<?= site_url('admin/leave_do.php') ?>" method="post">
+        <?= csrf_field() ?>
+        <input type="hidden" name="act" value="policy">
+        <div class="form-row">
+            <label>每月可请假次数</label>
+            <div class="ctrl"><input type="number" name="monthly_quota" min="0" max="99" value="<?= (int)$policy['monthly_quota'] ?>" style="width:100px">
+                <span class="muted">次（0 = 不限制；只统计未驳回的申请）</span></div>
+        </div>
+        <div class="form-row">
+            <label>须提前</label>
+            <div class="ctrl"><input type="number" name="ahead_hours" min="0" max="168" value="<?= (int)$policy['ahead_hours'] ?>" style="width:100px">
+                <span class="muted">小时（0 = 不限制；不足则学员端直接拒绝提交）</span></div>
+        </div>
+        <div class="form-row">
+            <label>补课申请有效期</label>
+            <div class="ctrl"><input type="number" name="makeup_days" min="1" max="365" value="<?= (int)$policy['makeup_days'] ?>" style="width:100px">
+                <span class="muted">天（请假通过后，学员需在此期限内申请补课）</span></div>
+        </div>
+        <div class="form-row"><label></label><div class="ctrl"><button type="submit">保存规则</button></div></div>
+    </form>
 </div>
 <?php require __DIR__ . '/footer.php'; ?>

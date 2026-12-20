@@ -116,6 +116,35 @@ if ($act === 'download') {
     exit;
 }
 
+// ============ 备份可恢复性校验（只读：复制到临时目录打开，不碰生产库） ============
+$verify = null;
+$bakDir = __DIR__ . '/../db/backup';
+$bakFiles = [];
+if (is_dir($bakDir)) {
+    foreach (glob($bakDir . '/*.db') ?: [] as $f) {
+        $bakFiles[] = ['name' => basename($f), 'size' => filesize($f) ?: 0, 'time' => date('Y-m-d H:i:s', filemtime($f) ?: time())];
+    }
+    usort($bakFiles, function ($a, $b) { return strcmp($b['time'], $a['time']); });
+}
+if ($act === 'verify') {
+    dbm_guard_require(true, site_url('admin/backup.php'));
+    csrf_check_get();
+    $pick = basename((string)($_GET['file'] ?? ''));
+    $path = $bakDir . '/' . $pick;
+    // 白名单：只允许校验 db/backup 下、扩展名为 .db 的真实文件（basename 已挡穿越）
+    if ($pick === '' || !preg_match('/^[\w\-\.]+\.db$/', $pick) || !is_file($path)) {
+        $verify = ['ok' => false, 'msg' => '备份文件不存在或文件名不合法', 'items' => [], 'size' => 0];
+    } else {
+        require_once __DIR__ . '/../lib/backup_verify.php';
+        $verify = backup_verify(db(), $path);
+        log_operation('备份校验', '校验文件=' . $pick . ' 结果=' . ($verify['ok'] ? '通过' : '异常'));
+        // 校验通过就自动销掉 cron 留下的告警，避免首页一直挂着旧问题
+        if (!empty($verify['ok'])) {
+            db()->prepare("DELETE FROM web_setting WHERE skey='backup_alert'")->execute();
+        }
+    }
+}
+
 // ============ 备份页 ============
 require __DIR__ . '/header.php';
 $pdo = db();
@@ -180,5 +209,48 @@ $msg = $_GET['msg'] ?? '';
         4. 建议每周至少备份一次，备份文件请保存到本地或云端安全位置；
         5. 下载记录会写入操作日志；如需恢复到历史时点，用「操作记录与回滚」更直接。
     </div>
+</div>
+
+<div class="card">
+    <h2>备份可恢复性校验</h2>
+    <div class="msg info">
+        「备份成功」不等于「能恢复」。这里把备份文件复制到临时目录后真正打开：跑完整性检查、外键检查，
+        并逐表比对行数。备份比主库多出来的行才可疑（说明数据被回滚过或混入了别的库），主库多出来的是备份之后的新数据，属正常。
+        全程只读，不会改动生产库，也不会在 db/backup 里留下 WAL 垃圾文件。
+    </div>
+
+    <?php if ($verify): ?>
+        <div class="msg <?= $verify['ok'] ? 'ok' : 'warn' ?>">
+            <b><?= $verify['ok'] ? '校验通过' : '发现异常' ?></b>：<?= xclean((string)$verify['msg']) ?>
+            　文件大小 <?= number_format(((int)$verify['size']) / 1024, 1) ?> KB
+        </div>
+        <?php if (!empty($verify['items'])): ?>
+        <div class="table-wrap"><table class="grid">
+            <tr><th>检查项 / 数据表</th><th>主库</th><th>备份</th><th>结论</th></tr>
+            <?php foreach ($verify['items'] as $it): ?>
+            <tr<?= $it['ok'] ? '' : ' style="background:#fff5f5"' ?>>
+                <td><?= xclean((string)$it['name']) ?></td>
+                <td><?= xclean((string)$it['main']) ?></td>
+                <td><?= xclean((string)$it['bak']) ?></td>
+                <td><?= $it['ok'] ? '<span class="badge green">正常</span>' : '<span class="badge red">需确认</span>' ?></td>
+            </tr>
+            <?php endforeach; ?>
+        </table></div>
+        <?php endif; ?>
+    <?php endif; ?>
+
+    <div class="table-wrap"><table class="grid">
+        <tr><th>备份文件（db/backup）</th><th>大小</th><th>生成时间</th><th>操作</th></tr>
+        <?php if (!$bakFiles): ?>
+            <tr><td colspan="4" style="color:#999;text-align:center">本目录还没有备份文件（系统自动备份会写到这里）</td></tr>
+        <?php else: foreach (array_slice($bakFiles, 0, 20) as $f): ?>
+            <tr>
+                <td><?= xclean($f['name']) ?></td>
+                <td><?= number_format($f['size'] / 1024, 1) ?> KB</td>
+                <td><?= xclean($f['time']) ?></td>
+                <td><a class="btn small" href="<?= site_url('admin/backup.php?act=verify&file=' . urlencode($f['name']) . '&csrf_token=' . csrf_token()) ?>">校验可恢复性</a></td>
+            </tr>
+        <?php endforeach; endif; ?>
+    </table></div>
 </div>
 <?php require __DIR__ . '/footer.php'; ?>

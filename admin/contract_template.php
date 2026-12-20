@@ -20,6 +20,19 @@ $list = $pdo->query("SELECT * FROM contract_template ORDER BY id DESC")->fetchAl
 $hasEnabled = false;
 foreach ($list as $t) { if ((int)$t['status'] === 1) { $hasEnabled = true; break; } }
 
+// 保存被拦下的草稿（模板里出现不认识的变量）：回填到编辑框并当场展示问题，
+// 否则用户点「保存」被打回后，刚写的一大段正文就丢了。
+$draft = $_SESSION['tpl_draft'] ?? null;
+if (is_array($draft) && ($act === 'edit' || $act === 'new')) {
+    unset($_SESSION['tpl_draft']);
+} else {
+    $draft = null;
+}
+// 编辑区当前正文：草稿优先，其次数据库，最后默认模板
+$curTpl = $draft['content'] ?? ($row['content'] ?? contract_default_template());
+$lint = ($act === 'edit' || $act === 'new') ? contract_template_lint((string)$curTpl) : null;
+$vLabels = contract_var_labels();
+
 require __DIR__ . '/header.php';
 ?>
 <div class="card">
@@ -39,12 +52,12 @@ require __DIR__ . '/header.php';
             <div class="form-row">
                 <label>模板名称</label>
                 <div class="ctrl"><input type="text" name="name" maxlength="50" required
-                    value="<?= xclean($row['name'] ?? '羽毛球培训服务合同（标准版）') ?>"></div>
+                    value="<?= xclean($draft['name'] ?? ($row['name'] ?? '羽毛球培训服务合同（标准版）')) ?>"></div>
             </div>
             <div class="form-row">
                 <label>版本号</label>
                 <div class="ctrl"><input type="text" name="version" maxlength="20"
-                    value="<?= xclean($row['version'] ?? 'v1.0') ?>"></div>
+                    value="<?= xclean($draft['version'] ?? ($row['version'] ?? 'v1.0')) ?>"></div>
             </div>
             <div class="form-row">
                 <label>状态</label>
@@ -58,13 +71,70 @@ require __DIR__ . '/header.php';
             <div class="form-row">
                 <label>正文</label>
                 <div class="ctrl">
-                    <textarea name="content" style="min-height:460px" required><?= xclean($row['content'] ?? contract_default_template()) ?></textarea>
+                    <textarea name="content" style="min-height:460px" required><?= xclean($curTpl) ?></textarea>
                     <div style="color:#888;font-size:12px;margin-top:6px">
-                        支持 {{变量}} 占位：{{contract_no}} {{party_a}} {{party_a_addr}} {{party_a_phone}} {{student_name}} {{student_phone}}
-                        {{total_lesson}} {{unit_price}} {{lesson_minutes}} {{amount}} {{amount_cn}} {{start_date}} {{end_date}} {{coach_name}} {{court_name}} {{sign_date}}
+                        支持 {{变量}} 占位，可用变量见下方「变量体检」，写错名字会导致合同正文出现空白（保存前会被拦下）。
                     </div>
                 </div>
             </div>
+
+            <?php // 变量体检：保存前把「打错字」和「资质没填」提前暴露，别等家长签完才发现 ?>
+            <?php if ($lint): ?>
+            <div class="form-row">
+                <label>变量体检</label>
+                <div class="ctrl">
+                    <?php if ($lint['unknown']): ?>
+                        <div class="msg err" style="margin:0 0 8px">
+                            发现 <b><?= count($lint['unknown']) ?></b> 个不认识的占位符（保存会被拒绝，请改成下表里的变量名）：
+                            <?php foreach ($lint['unknown'] as $u): ?><code><?= xclean($u['raw']) ?></code> <?php endforeach; ?>
+                        </div>
+                    <?php else: ?>
+                        <div class="msg ok" style="margin:0 0 8px">占位符全部可识别，共使用 <?= count($lint['used']) ?> 个变量。</div>
+                    <?php endif; ?>
+
+                    <?php if ($lint['empty']): ?>
+                        <div class="msg warn" style="margin:0 0 8px">
+                            下列变量当前<b>取不到值</b>（多因「资质与合规公示」未填），合同里会显示空白：
+                            <?php foreach ($lint['empty'] as $e): ?><span class="badge orange"><?= xclean($e['label']) ?> {{<?= xclean($e['key']) ?>}}</span> <?php endforeach; ?>
+                            <a href="<?= site_url('admin/site_config.php#legal') ?>" style="font-size:12px">去补公示信息 ›</a>
+                        </div>
+                    <?php endif; ?>
+
+                    <?php if ($lint['required_missing']): ?>
+                        <div class="msg warn" style="margin:0 0 8px">
+                            合同关键项未出现在正文里：
+                            <?php foreach ($lint['required_missing'] as $e): ?><span class="badge red"><?= xclean($e['label']) ?></span> <?php endforeach; ?>
+                        </div>
+                    <?php endif; ?>
+
+                    <details>
+                        <summary style="cursor:pointer;font-size:13px;color:#1565c0">可用变量一览（共 <?= count($vLabels) ?> 个，点击展开）</summary>
+                        <table class="grid" style="margin-top:6px">
+                            <tr><th style="width:220px">占位符</th><th style="width:150px">含义</th><th>示例值</th></tr>
+                            <?php
+                            // 示例值用与体检相同的满值样例，让人一眼知道这里最终会填什么
+                            $demoC = ['no' => 'HT-DEMO-0001', 'title' => '羽毛球培训服务合同', 'amount' => 3980,
+                                      'total_lesson' => 40, 'unit_price' => 99.5, 'lesson_minutes' => 60,
+                                      'start_date' => '2026-01-01', 'end_date' => '2026-06-30',
+                                      'coach_name' => '张教练', 'court_name' => '一号场地',
+                                      'is_minor' => 1, 'guardian_name' => '李某某', 'guardian_relation' => '母亲', 'guardian_phone' => '13800000000'];
+                            $demoV = contract_vars($demoC, ['name' => '示例学员', 'phone' => '13900000000', 'birthday' => '2012-05-01']);
+                            foreach ($vLabels as $vk => $vl):
+                                $sample = (string)($demoV[$vk] ?? '');
+                                $sample = trim(preg_replace('/\s+/u', ' ', $sample));
+                                if (mb_strlen($sample) > 40) $sample = mb_substr($sample, 0, 40) . '…';
+                            ?>
+                            <tr>
+                                <td><code>{{<?= xclean($vk) ?>}}</code></td>
+                                <td><?= xclean($vl) ?></td>
+                                <td style="color:#666"><?= $sample === '' ? '<span style="color:#c62828">（当前取不到值）</span>' : xclean($sample) ?></td>
+                            </tr>
+                            <?php endforeach; ?>
+                        </table>
+                    </details>
+                </div>
+            </div>
+            <?php endif; ?>
             <div class="btnbar">
                 <button type="submit">保存模板</button>
                 <a class="btn gray" href="<?= site_url('admin/contract_template.php') ?>">取消</a>

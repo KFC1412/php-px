@@ -44,6 +44,7 @@ $pageTitle = '孩子课表';
         <button type="submit" class="small">查询</button>
         <a class="btn gray small" style="margin-left:6px" href="<?= site_url('parent/schedule.php?month=' . $prevMonth) ?>">‹ 上月</a>
         <a class="btn gray small" href="<?= site_url('parent/schedule.php?month=' . $nextMonth) ?>">下月 ›</a>
+        <a class="btn gray small" style="margin-left:6px" href="<?= site_url('parent/ics.php') ?>" title="下载 .ics 文件，用手机/电脑日历打开即可看到孩子的上课时间">导出到日历（.ics）</a>
     </form>
     <div class="table-wrap"><table class="grid">
         <tr><th style="width:150px">时间</th><th>课程</th><th>场地</th><th style="width:100px">状态</th><th style="width:100px">出勤</th></tr>

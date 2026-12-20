@@ -5,7 +5,7 @@ require_once __DIR__ . '/config.php';
 $pdo = db();
 
 $pageTitle = '课程中心 - ' . (site_config('site_name') ?: '阳光羽毛球培训中心');
-$courses = $pdo->query("SELECT * FROM course ORDER BY id ASC")->fetchAll();
+$courses = $pdo->query("SELECT * FROM course WHERE IFNULL(deleted_at,'') = '' ORDER BY id ASC")->fetchAll();
 require __DIR__ . '/header.php';
 ?>
 <div class="card">
@@ -40,7 +40,7 @@ require __DIR__ . '/header.php';
     </table></div>
 </div>
 
-<!-- 二维码：前端本地生成（static/js/qrcode.js），不请求任何在线接口 -->
+<!-- 二维码：前端本地生成（static/js/qr-pack.js，合并包），不请求任何在线接口 -->
 <script src="<?= site_url('static/js/qr-pack.js') ?>"></script>
 <script>
 // 课程预约二维码：内容为带上 course_id 的预约链接，扫码后表单自动预选该课程

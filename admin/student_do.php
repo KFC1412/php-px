@@ -1,6 +1,7 @@
 <?php
 // 学员管理操作处理 - 开通/重置/状态切换/批量操作/CSV导出
 require_once __DIR__ . '/../auth.php';
+require_once __DIR__ . '/../lib/month_close.php';
 require_admin_login();
 $pdo = db();
 $admin = current_admin();
@@ -42,6 +43,20 @@ if ($act === 'export') {
     }
     log_operation('学员导出', '导出 ' . count($list) . ' 条学员记录');
     exit;
+}
+
+// 表单一次性 nonce（防双标签页并发 / 刷新重放）：只校验 POST 表单，
+// GET 快速操作（重置/状态/导出/归档监护人）不在此列（带 csrf_token 参数走 csrf_check）。
+// 未知 act 不校验（scope 留空跳过），保持前向兼容。
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $nonceScope = ($act === '' || $act === 'add') ? 'student:add'
+        : ($act === 'edit' ? 'student:edit'
+        : ($act === 'adjust_lesson' ? 'student:adjust'
+        : ($act === 'batch' ? 'student:batch' : '')));
+    if ($nonceScope !== '' && !form_nonce_check($nonceScope, (string)($_POST['form_nonce'] ?? ''))) {
+        header('Location: ' . site_url('admin/student.php?msg=expired'));
+        exit;
+    }
 }
 
 // 档案字段（性别/出生日期/级别）的读取与校验 —— 开通与编辑两处共用，避免两套规则
@@ -141,7 +156,9 @@ if ($act === 'batch') {
         exit;
     }
     $v = $op === 'enable' ? 1 : 0;
-    $in = implode(',', $ids);
+    // safe: 值来自 v_post_ids() 的 int 数组，这里再显式 intval 固化类型，杜绝注入
+    $v = (int)$v;
+    $in = implode(',', array_map('intval', $ids));
     $pdo->exec("UPDATE student SET status={$v} WHERE id IN ({$in})");
     log_operation('学员批量操作', $op . ' 学员ID列表：' . $in);
     header('Location: ' . site_url('admin/student.php?msg=ok'));
@@ -154,6 +171,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $act === 'adjust_lesson') {
     $sid = v_post_int('id');
     $change = v_post_int('change_num');
     $remark = v_post('remark');
+
+    // 月结锁定（v14）：当月已结账，不允许再调整课时
+    if (mc_is_locked($pdo, date('Y-m'))) {
+        header('Location: ' . site_url('admin/student.php?act=view&id=' . $sid . '&msg=locked'));
+        exit;
+    }
 
     if (!v_all([$sid > 0, $change !== 0, v_len($remark, 2, 100)])) {
         header('Location: ' . site_url('admin/student.php?act=view&id=' . $sid . '&msg=err'));
@@ -218,9 +241,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($act === '' || $act === 'add')) {
     }
 
     $hash = password_hash($password, PASSWORD_DEFAULT);
+    // 健康告知（v13）：开通时即可登记，勾选确认才写确认时间
+    $hNote  = trim(v_post('health_note', '', false));
+    if (mb_strlen($hNote) > 500) $hNote = mb_substr($hNote, 0, 500);
+    $hBy    = trim(v_post('health_ack_by', '', false));
+    if (mb_strlen($hBy) > 30) $hBy = mb_substr($hBy, 0, 30);
+    $hAcked = v_post('health_ack', '', false) === '1';
+    // 来源渠道（v14）：必须在枚举内，否则按「未登记」存空
+    $source = trim(v_post('source', '', false));
+    if (!in_array($source, stu_sources(), true)) $source = '';
     try {
-        $pdo->prepare("INSERT INTO student(name,phone,email,password,remain_lesson,status,gender,birthday,level,guardian_name,guardian_relation,guardian_phone,created_at,updated_at) VALUES(?,?,?,?,0,1,?,?,?,?,?,?,?,?)")
-            ->execute([$name, $phone, $email, $hash, $gender, $birthday, $level, $gName, $gRel, $gTel, date('Y-m-d H:i:s'), date('Y-m-d H:i:s')]);
+        $pdo->prepare("INSERT INTO student(name,phone,email,password,remain_lesson,status,gender,birthday,level,guardian_name,guardian_relation,guardian_phone,created_at,updated_at,health_note,health_ack_at,health_ack_by,source) VALUES(?,?,?,?,0,1,?,?,?,?,?,?,?,?,?,?,?,?)")
+            ->execute([$name, $phone, $email, $hash, $gender, $birthday, $level, $gName, $gRel, $gTel, date('Y-m-d H:i:s'), date('Y-m-d H:i:s'),
+                       $hNote, $hAcked ? date('Y-m-d H:i:s') : '', $hAcked ? $hBy : '', $source]);
         $newId = (int)$pdo->lastInsertId();
         log_operation('学员开通', '学员 ' . $name . ' ' . $phone . ' ID=' . $newId
             . ($email !== '' ? ' 邮箱=' . $email : ' 未留邮箱')
@@ -228,6 +261,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($act === '' || $act === 'add')) {
         $_welcomeName = site_config('site_name') ?: '阳光羽毛球培训中心';
         // 留了邮箱 → 站内通知 + 一封开户邮件（含初始密码，方便家长转存）
         notice_to_student($newId, '账号已开通', '欢迎您加入' . $_welcomeName . '，初始密码：' . $password . '，请尽快登录后修改。', true);
+
+        // 从「体验课成交」进来的：回写预约记录，并直接把人带到「发起合同」，不用再点三次菜单
+        $trialId = v_post_int('trial_id');
+        if ($trialId > 0) {
+            $st = $pdo->prepare("SELECT id, convert_at, visit_at FROM trial_book WHERE id=?");
+            $st->execute([$trialId]);
+            $tb = $st->fetch(PDO::FETCH_ASSOC);
+            if ($tb) {
+                $pdo->prepare("UPDATE trial_book SET student_id=?, convert_at=CASE WHEN convert_at='' THEN ? ELSE convert_at END,
+                                      visit_at=CASE WHEN visit_at='' THEN ? ELSE visit_at END WHERE id=?")
+                    ->execute([$newId, date('Y-m-d H:i:s'), date('Y-m-d H:i:s'), $trialId]);
+                log_operation('体验课成交', '预约ID=' . $trialId . ' 新建学员ID=' . $newId . ' 姓名=' . $name);
+                header('Location: ' . site_url('admin/contract_edit.php?student_id=' . $newId . '&msg=fromtrial'));
+                exit;
+            }
+        }
         header('Location: ' . site_url('admin/student.php?msg=ok'));
     } catch (PDOException $e) {
         header('Location: ' . site_url('admin/student.php?act=add&msg=err'));
@@ -270,14 +319,37 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $act === 'edit') {
         exit;
     }
 
+    // 健康告知（v13）：内容 maxlength 500；勾选确认才写确认时间，取消勾选清除时间但保留内容
+    $hNote = trim(v_post('health_note', '', false));
+    if (mb_strlen($hNote) > 500) $hNote = mb_substr($hNote, 0, 500);
+    $hBy   = trim(v_post('health_ack_by', '', false));
+    if (mb_strlen($hBy) > 30) $hBy = mb_substr($hBy, 0, 30);
+    $hAcked = v_post('health_ack', '', false) === '1';
+    $source = trim(v_post('source', '', false));
+    if (!in_array($source, stu_sources(), true)) $source = '';
+
     try {
         // 注意：remain_lesson 不能在此修改，只能通过 lesson_log 流水联动
-        $pdo->prepare("UPDATE student SET name=?, phone=?, email=?, status=?, gender=?, birthday=?, level=?, guardian_name=?, guardian_relation=?, guardian_phone=?, updated_at=? WHERE id=?")
-            ->execute([$name, $phone, $email, $status, $gender, $birthday, $level, $gName, $gRel, $gTel, date('Y-m-d H:i:s'), $sid]);
+        $pdo->prepare("UPDATE student SET name=?, phone=?, email=?, status=?, gender=?, birthday=?, level=?, guardian_name=?, guardian_relation=?, guardian_phone=?, updated_at=?, source=? WHERE id=?")
+            ->execute([$name, $phone, $email, $status, $gender, $birthday, $level, $gName, $gRel, $gTel, date('Y-m-d H:i:s'), $source, $sid]);
+
+        // 健康告知单独一条 UPDATE：确认时间只在「勾选」且原来没有时才写，取消勾选则清空
+        $cur = $pdo->prepare("SELECT health_note, health_ack_at, health_ack_by FROM student WHERE id=?");
+        $cur->execute([$sid]);
+        $oldH = $cur->fetch(PDO::FETCH_ASSOC) ?: ['health_note' => '', 'health_ack_at' => '', 'health_ack_by' => ''];
+        $ackAt = $hAcked ? ((string)$oldH['health_ack_at'] !== '' ? (string)$oldH['health_ack_at'] : date('Y-m-d H:i:s')) : '';
+        $pdo->prepare("UPDATE student SET health_note=?, health_ack_at=?, health_ack_by=? WHERE id=?")
+            ->execute([$hNote, $ackAt, $hAcked ? $hBy : '', $sid]);
+        if ((string)$oldH['health_note'] !== $hNote || (string)$oldH['health_ack_at'] !== $ackAt) {
+            log_operation('学员健康告知修改', '学员ID=' . $sid . ' 内容=' . ($hNote === '' ? '（清空）' : mb_substr($hNote, 0, 60))
+                . ' 监护人确认=' . ($ackAt !== '' ? ($hBy !== '' ? $hBy : '已勾选') : '未确认'), 'student:' . $sid);
+        }
+
         log_operation('学员资料编辑', "学员ID={$sid} 姓名={$name} 手机={$phone} 邮箱=" . ($email === '' ? '未填' : $email) . ' 状态=' . ($status==1?'启用':'禁用')
             . ' 性别=' . gender_text($gender) . ' 出生日期=' . ($birthday === '' ? '未填' : $birthday)
             . ' 级别=' . ($level === '' ? '未填' : $level)
-            . ' 监护人=' . ($gName === '' ? '无' : $gName . '(' . $gRel . ')' . $gTel));
+            . ' 监护人=' . ($gName === '' ? '无' : $gName . '(' . $gRel . ')' . $gTel)
+            . ' 来源=' . ($source === '' ? '未登记' : $source));
         header('Location: ' . site_url('admin/student.php?act=view&id=' . $sid . '&msg=ok'));
     } catch (PDOException $e) {
         header('Location: ' . site_url('admin/student.php?act=edit&id=' . $sid . '&msg=err'));

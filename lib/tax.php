@@ -371,7 +371,7 @@ function tax_return_get(PDO $pdo, int $id): ?array {
 
 // 申报台账列表（按所属期倒序）
 function tax_return_list(PDO $pdo, int $limit = 60): array {
-    $limit = max(1, min(500, $limit));
+    $limit = max(1, min(500, (int)$limit));   // safe: 已钳制为 1..500 的整数
     $st = $pdo->query("SELECT * FROM tax_return ORDER BY period DESC, id DESC LIMIT {$limit}");
     return $st->fetchAll();
 }

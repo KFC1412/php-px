@@ -67,6 +67,8 @@ require __DIR__ . '/header.php';
             <video id="camVideo" playsinline muted style="width:100%;display:block;background:#000;"></video>
             <!-- 取景框遮罩 -->
             <div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:220px;height:220px;border:2px solid #4caf50;border-radius:8px;pointer-events:none;box-shadow:0 0 0 9999px rgba(0,0,0,0.45);"></div>
+            <!-- 对齐引导：先对准再扫，取景框内提示 -->
+            <div id="scanAlignTip" style="position:absolute;left:50%;bottom:8px;transform:translateX(-50%);color:#fff;font-size:12px;text-shadow:0 1px 3px #000;pointer-events:none;white-space:nowrap;">把二维码放进绿框 · 点屏幕可对焦</div>
         </div>
         <div id="scanStatus" style="margin-top:8px;min-height:22px;color:#555;font-size:14px;">点击下方「开始扫码」启动摄像头</div>
         <div class="btnbar" style="margin-top:10px;">
@@ -191,6 +193,28 @@ require __DIR__ . '/header.php';
         elImgStat.className = cls || '';
     }
 
+    // ---- 诊断上报（P2）：一次取景会话只报一条，失败静默，绝不传二维码原文/令牌 ----
+    var reportUrl = '<?= site_url('scan_report.php') ?>';
+    var reported  = false;
+    function reportScan(result, reason) {
+        if (reported) return;
+        reported = true;
+        try {
+            var s = qrScan.stats();
+            var params = new URLSearchParams({
+                result: result, reason: reason || '', video_size: s.video || s.canvas || '',
+                frames: s.frames || 0, fps: s.fps || 0, cost_ms: s.cost || 0, native: s.native ? 1 : 0
+            });
+            var body = params.toString();
+            if (navigator.sendBeacon) {
+                navigator.sendBeacon(reportUrl, new Blob([body], { type: 'application/x-www-form-urlencoded' }));
+            } else {
+                fetch(reportUrl, { method: 'POST', body: body, headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, keepalive: true })
+                    .catch(function () {});
+            }
+        } catch (e) { /* 上报失败绝不影响扫码 */ }
+    }
+
     // ---- 环境自检：把「为什么扫不了」摆在最显眼处，并保住一条真能用的通路 ----
     var elWarn  = document.getElementById('envWarn');
     var elStage = document.getElementById('scanStage');
@@ -255,6 +279,7 @@ require __DIR__ . '/header.php';
             },
             onText: function (parsed) {
                 setStatus(qrScan.TEXTS.found, 'ok');
+                reportScan('success', '');   // 诊断：本次扫码成功
                 // 只跳转 parseSignText 产出的地址（已校验路径+sid+t，用本站 base 重拼）
                 window.location.href = parsed.url;
             }
@@ -296,6 +321,10 @@ require __DIR__ . '/header.php';
 
     var statsTimer = null;
     btnStop.addEventListener('click', function () {
+        if (qrScan.running()) {
+            var st = qrScan.stats();
+            reportScan('fail', st.reject || (st.frames > 20 ? 'timeout' : 'abort'));
+        }
         qrScan.stop();
         if (statsTimer) { clearInterval(statsTimer); statsTimer = null; }
         btnStart.style.display = 'inline-block';
@@ -346,8 +375,14 @@ require __DIR__ . '/header.php';
         e.target.value = '';
     });
 
-    // 离开页面自动释放摄像头
-    window.addEventListener('pagehide', function () { qrScan.stop(); });
+    // 离开页面自动释放摄像头；未上报的取景会话按失败记一条（reported 去重，成功页不会重复报）
+    window.addEventListener('pagehide', function () {
+        if (qrScan.running()) {
+            var st = qrScan.stats();
+            reportScan('fail', st.reject || (st.frames > 20 ? 'timeout' : 'abort'));
+        }
+        qrScan.stop();
+    });
 })();
 </script>
 <?php require __DIR__ . '/footer.php'; ?>

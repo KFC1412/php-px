@@ -8,8 +8,8 @@ contract_ensure_seed($pdo);
 
 $students = $pdo->query("SELECT id, name, phone, remain_lesson, birthday, guardian_name, guardian_relation, guardian_phone FROM student WHERE status=1 ORDER BY name")->fetchAll();
 $templates = $pdo->query("SELECT id, name, version, content FROM contract_template WHERE status=1 ORDER BY id DESC")->fetchAll();
-$coaches = $pdo->query("SELECT id, name FROM coach WHERE status=1 ORDER BY name")->fetchAll();
-$courts  = $pdo->query("SELECT id, name FROM court WHERE status=1 ORDER BY id")->fetchAll();
+$coaches = $pdo->query("SELECT id, name FROM coach WHERE status=1 AND IFNULL(deleted_at,'') = '' ORDER BY name")->fetchAll();
+$courts  = $pdo->query("SELECT id, name FROM court WHERE status=1 AND IFNULL(deleted_at,'') = '' ORDER BY id")->fetchAll();
 
 // 从「已作废」的合同重新发起：预填学员，其余留给管理员重新填写
 $fromId = v_get_int('from');
@@ -46,7 +46,7 @@ require __DIR__ . '/header.php';
         <div class="msg warn">还没有在读学员，请先到「学员管理」新增学员。</div>
     <?php endif; ?>
 
-    <form method="post" action="<?= site_url('admin/contract_do.php') ?>" id="contractForm">
+    <form method="post" action="<?= site_url('admin/contract_do.php') ?>" id="contractForm" data-draft="contract">
         <?= csrf_field() ?>
         <input type="hidden" name="act" value="create">
 

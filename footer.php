@@ -22,6 +22,7 @@
     · <a href="<?= site_url('terms.php') ?>" style="color:#999">服务协议</a>
     · <a href="<?= site_url('privacy.php') ?>" style="color:#999">隐私政策</a>
     · <a href="<?= site_url('refund.php') ?>" style="color:#999">收费与退费</a>
+    · <a href="<?= site_url('doc/docs.php') ?>" style="color:#999">使用文档</a>
     · <a href="<?= site_url('student_login.php') ?>" style="color:#999">学员登录</a>
     · <a href="<?= site_url('parent_login.php') ?>" style="color:#999">家长入口</a>
     · <span style="color:#999"><?= xclean(app_ver_text()) ?></span>
@@ -39,6 +40,7 @@
     <div id="modal-body"></div>
 </div>
 
+<script src="<?= site_url('static/js/protect.js') ?>"></script>
 <script>
 // 通用模态弹窗函数（原生 JS，不依赖任何框架）
 // ♿ 无障碍四件套：① 打开时记住来源元素、焦点移入弹窗、关闭后焦点还回去（键盘用户不丢位置）；

@@ -177,7 +177,7 @@ if (!defined('DB_FILE')) define('DB_FILE', __DIR__ . '/db/badminton.db');
 // ⚠️ 2026-12-15：库里的 user_version 曾虚高到 6，而结构实际停在「补课字段之前」，
 //    导致自动升级永远不触发。本次同时新增 refund_apply 表与 leave_apply 两个补课列，
 //    版本直接跳到 7，让升级实实在在地跑一次（升级后 user_version 与结构重新对齐）。
-define('SCHEMA_VER', 9);   // v9：contract 落库 start_date/end_date（续签要按原周期顺延）
+define('SCHEMA_VER', 17);  // v17：移除补课候补池（合并到申请补课）；v16：排课模板班级标记；v15：班级编排（class_group / class_member + schedule.class_id）；v14：学员来源/健康确认、月结锁定、打印留痕、教练可排时段
 // 上传目录路径
 define('UPLOAD_DIR', __DIR__ . '/upload/');
 // 上传图片最大尺寸（字节）20KB
@@ -186,6 +186,7 @@ define('UPLOAD_IMG_MAX_BYTES', 20480);
 // 统一输入校验器（v_* 纯函数）。放在这里而不是各 _do.php 里逐个 require：
 // auth.php 会 require config.php，所以后台/学员/教练三端与所有 _do.php 天然可用。
 require_once __DIR__ . '/lib/validator.php';
+require_once __DIR__ . '/lib/schedule_helpers.php';
 
 // 统一消息 / 错误出口（msg_sites() 注册表 + msg_html() + err_page()）。
 // 与 validator 同理放在这里：auth.php 会 require config.php，
@@ -296,6 +297,32 @@ function csrf_check() {
        . '<p>请返回上一页刷新后重新提交；若反复出现，请退出重新登录。</p>'
        . '</body></html>';
     exit;
+}
+
+// ============ 表单一次性 nonce（防重复提交 / 双标签页并发）============
+// 与 csrf_check() 叠加，不替代：CSRF 防「别的网站伪造你提交」，
+// nonce 防「同一份表单被提交两次」（双标签页各开一份、双击残余、后退重放）。
+// 用法：渲染表单时 echo '<input type="hidden" name="form_nonce" value="' . form_nonce_issue('域') . '">';
+//      处理端在业务校验前调 form_nonce_check('域', $_POST['form_nonce'])。
+// 设计要点：
+//   ① 同 scope 覆盖式单 token —— 后开的标签页会顶掉先开的，双标签页并发只有一个能提交成功；
+//   ② 即焚 —— check 比对成功后销毁 slot，同一 token 第二次提交必然失败（防刷新重放）；
+//   ③ 30 分钟过期 —— 页面停留过久后必须刷新拿新 token，顺带兜住长期挂着的僵尸标签页。
+function form_nonce_issue(string $scope): string {
+    if (session_status() === PHP_SESSION_NONE) session_boot();   // 会话未开则补开（边缘路径兜底）
+    $tok = bin2hex(random_bytes(16));                            // 32 位十六进制随机串
+    $_SESSION['form_nonce'][$scope] = ['t' => $tok, 'ts' => time()];   // 同 scope 覆盖写入
+    return $tok;
+}
+
+function form_nonce_check(string $scope, string $token): bool {
+    if (session_status() === PHP_SESSION_NONE) session_boot();
+    $slot = $_SESSION['form_nonce'][$scope] ?? null;
+    if (!is_array($slot) || $token === '') return false;
+    if (time() - (int)($slot['ts'] ?? 0) > 1800) return false;   // 超 30 分钟判过期
+    if (!hash_equals((string)($slot['t'] ?? ''), $token)) return false;   // hash_equals 防时序侧信道
+    unset($_SESSION['form_nonce'][$scope]);   // 比对成功后才即焚：重放的前提是曾成功，成功即焚已杜绝重放；
+    return true;                              // 失败不销毁 —— 否则「旧标签页提交失败」会连坐焚掉「新标签页的有效 token」，两个都提交不了
 }
 
 // 安全过滤输入：去除前后空格与控制字符，转义HTML
@@ -619,12 +646,13 @@ function img_url($v) {
     return site_url($v);
 }
 
-// ============ 网站基础信息配置读取（带静态缓存） ============
+// ============ 网站基础信息配置读取（带请求内缓存） ============
 // 传键名返回单值，不传键名返回全部配置关联数组
 // 调用方式：site_config('site_name') 或 site_config()['site_name']
-function site_config(string $key = '') {
-    static $cache = null;       // 静态缓存，单次请求只查一次库
-    if ($cache === null) {
+// 缓存放在 $GLOBALS 而不是函数 static：这样「保存设置」之后可以用 site_config_forget()
+// 立刻让本请求后续代码读到新值（例如先存阈值、再当场校验一次退费是否达阈值）。
+function site_config(string $key = '', bool $refresh = false) {
+    if ($refresh || !isset($GLOBALS['__site_cfg_cache'])) {
         $cache = [];
         try {
             $pdo = db();
@@ -636,127 +664,19 @@ function site_config(string $key = '') {
             // 表未初始化或不可用时返回空数组，避免首页崩溃
             $cache = [];
         }
+        $GLOBALS['__site_cfg_cache'] = $cache;
     }
+    $cache = $GLOBALS['__site_cfg_cache'];
     if ($key === '') return $cache;
     return $cache[$key] ?? '';
 }
 
-// ============ 排课多教练/多学员辅助函数 ============
-// 从排课行取教练/学员ID列表：优先取CSV列(coach_ids/student_ids)，为空(旧数据)回退单ID列
-function sched_id_list(array $row, string $csvField, string $singleField): array {
-    $csv = trim((string)($row[$csvField] ?? ''));
-    if ($csv !== '') {
-        $ids = array_values(array_filter(array_map('intval', explode(',', $csv)), function ($v) { return $v > 0; }));
-        if ($ids) return $ids;
-    }
-    $one = (int)($row[$singleField] ?? 0);
-    return $one > 0 ? [$one] : [];
+/** 丢弃本请求的配置缓存：写完 web_setting 后调用，保证后续读到的就是新值 */
+function site_config_forget(): void {
+    unset($GLOBALS['__site_cfg_cache']);
 }
 
-// 按ID列表批量取名称（保持传入顺序），失败返回 ['—']
-function sched_names(PDO $pdo, array $ids, string $table): array {
-    if (!$ids) return ['—'];
-    $ph = implode(',', array_fill(0, count($ids), '?'));
-    $st = $pdo->prepare("SELECT id, name FROM {$table} WHERE id IN ({$ph})");
-    $st->execute($ids);
-    $map = [];
-    foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) { $map[(int)$r['id']] = $r['name']; }
-    $out = [];
-    foreach ($ids as $i) { $out[] = $map[$i] ?? '已删除'; }
-    return $out ?: ['—'];
-}
-
-// 渲染"多名称"单元格：1人显示本人，多人显示"甲、乙、丙"
-function sched_names_text(array $names): string {
-    return xclean(implode('、', $names));
-}
-
-// 渲染"多名称"并把每个人链到对应档案/筛选页（仅后台使用）
-// 学员 → 学员档案页；教练 → 该教练的排课列表。已删除的人只显示文字不带链接。
-function sched_names_links(PDO $pdo, array $ids, string $table): string {
-    if (!$ids) return '—';
-    $ph = implode(',', array_fill(0, count($ids), '?'));
-    $st = $pdo->prepare("SELECT id, name FROM {$table} WHERE id IN ({$ph})");
-    $st->execute($ids);
-    $map = [];
-    foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) { $map[(int)$r['id']] = $r['name']; }
-
-    $out = [];
-    foreach ($ids as $i) {
-        $i = (int)$i;
-        if ($i <= 0 || !isset($map[$i])) { $out[] = xclean($map[$i] ?? '已删除'); continue; }
-        $name = xclean($map[$i]);
-        if ($table === 'student') {
-            $url = site_url('admin/student.php?act=view&id=' . $i);
-            $tip = '打开该学员档案（课表/课时/财务）';
-        } elseif ($table === 'coach') {
-            $url = site_url('admin/schedule.php?coach_id=' . $i);
-            $tip = '查看该教练的排课记录';
-        } else {
-            $out[] = $name;
-            continue;
-        }
-        $out[] = '<a href="' . $url . '" title="' . $tip . '">' . $name . '</a>';
-    }
-    return implode('、', $out);
-}
-
-// 取该排课中"已获准请假"的学员ID列表（学员级请假：这些人本次课不消耗课时）
-function sched_leave_approved_ids(PDO $pdo, int $scheduleId): array {
-    $st = $pdo->prepare("SELECT student_id FROM leave_apply WHERE schedule_id=? AND audit_status=1");
-    $st->execute([$scheduleId]);
-    return array_values(array_unique(array_map('intval', $st->fetchAll(PDO::FETCH_COLUMN))));
-}
-
-// 取"当前学员"在指定排课列表中的请假状态：schedule_id => audit_status(0待审/1通过/2驳回)
-function sched_leave_map(PDO $pdo, array $scheduleIds, int $studentId): array {
-    if (!$scheduleIds) return [];
-    $ph = implode(',', array_fill(0, count($scheduleIds), '?'));
-    $st = $pdo->prepare("SELECT schedule_id, audit_status FROM leave_apply WHERE student_id=? AND schedule_id IN ({$ph}) ORDER BY id ASC");
-    $st->execute(array_merge([$studentId], array_map('intval', $scheduleIds)));
-    $map = [];
-    foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) { $map[(int)$r['schedule_id']] = (int)$r['audit_status']; }
-    return $map;
-}
-
-// 审核状态 → [中文, 徽章样式类]，统一后台/教练端/学员端三处口径
-function leave_audit_meta(int $status): array {
-    $m = [0 => ['待审核', 'orange'], 1 => ['已通过', 'green'], 2 => ['已驳回', 'red']];
-    return $m[$status] ?? ['未知', 'gray'];
-}
-
-// 批量取一组排课的全部请假记录：schedule_id => [ student_id => 记录 ]（同一学员取最新一条）
-// 供教练端展示"本班哪些学员请假了、审核到哪一步"（学员级请假：多人班级中某人请假不影响其他学员）
-function sched_leave_all(PDO $pdo, array $scheduleIds): array {
-    if (!$scheduleIds) return [];
-    $ph = implode(',', array_fill(0, count($scheduleIds), '?'));
-    $st = $pdo->prepare("SELECT * FROM leave_apply WHERE schedule_id IN ({$ph}) ORDER BY id ASC");
-    $st->execute(array_map('intval', $scheduleIds));
-    $map = [];
-    foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) {
-        $map[(int)$r['schedule_id']][(int)$r['student_id']] = $r;   // 后写的覆盖先写的 → 留最新
-    }
-    return $map;
-}
-
-// 一组排课的请假申请条数（可按审核状态过滤），用于列表页角标/统计卡
-function sched_leave_count(PDO $pdo, array $scheduleIds, ?int $auditStatus = null): int {
-    if (!$scheduleIds) return 0;
-    $ph = implode(',', array_fill(0, count($scheduleIds), '?'));
-    $sql = "SELECT COUNT(*) FROM leave_apply WHERE schedule_id IN ({$ph})";
-    $args = array_map('intval', $scheduleIds);
-    if ($auditStatus !== null) { $sql .= " AND audit_status=?"; $args[] = $auditStatus; }
-    $st = $pdo->prepare($sql);
-    $st->execute($args);
-    return (int)$st->fetchColumn();
-}
-
-// 渲染成对联系方式：有号码则输出可拨号链接（手机端点击直接呼叫）
-function contact_link(string $phone): string {
-    $phone = trim($phone);
-    if ($phone === '') return '<span style="color:#999">未填写</span>';
-    return '<a href="tel:' . xclean(rawurlencode($phone)) . '" title="点击拨号">' . xclean($phone) . '</a>';
-}
+// 排课/请假辅助函数已抽到 lib/schedule_helpers.php（在上方初始化区 require_once）
 
 // ---------------------------------------------------------------------------
 // 差异实时推送：请求收尾时，把本次产生的数据变更自动推送到 Supabase。
