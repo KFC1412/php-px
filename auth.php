@@ -152,6 +152,7 @@ function admin_page_perm(string $script): string {
         'recycle.php' => 'db', 'recycle_do.php' => 'db',
         'refund.php' => 'finance', 'refund_do.php' => 'finance',
         'review.php' => 'people', 'review_do.php' => 'people', 'my_eval_do.php' => 'people',
+        'review_photo_do.php' => 'people',   // v18：课后点评照片上传/删除
         'supervise.php' => 'finance', 'supervise_do.php' => 'finance',
         'export.php' => 'report',
         'debug_lib.php' => 'db',

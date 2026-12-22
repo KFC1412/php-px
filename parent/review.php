@@ -3,6 +3,7 @@
 require_once __DIR__ . '/header.php';
 require_once __DIR__ . '/../lib/review.php';
 require_once __DIR__ . '/../lib/eval.php';
+require_once __DIR__ . '/../lib/review_photo.php';
 $pa = current_parent();
 $pdo = db();
 $sid = (int)$pa['student_id'];
@@ -57,6 +58,7 @@ $latest  = $evals[0] ?? null;
             <?php elseif ($r['parent_msg'] !== ''): ?>
                 <div class="muted" style="margin-top:6px">我的留言：<?= xclean((string)$r['parent_msg']) ?></div>
             <?php endif; ?>
+            <?= review_photo_block_html($pdo, (int)$r['id'], '', false) ?>
         </div>
     <?php endforeach; endif; ?>
 </div>
@@ -114,4 +116,5 @@ $latest  = $evals[0] ?? null;
         <?php endif; ?>
     <?php endif; ?>
 </div>
+<script src="<?= asset_url('static/js/photo_lightbox.js') ?>"></script>
 <?php require __DIR__ . '/footer.php'; ?>

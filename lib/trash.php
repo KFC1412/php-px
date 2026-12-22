@@ -68,6 +68,11 @@ function trash_delete(PDO $pdo, string $table, int $id, string $by = ''): array 
         ->execute([date('Y-m-d H:i:s'), $by, $id]);
     log_operation('移入回收站', $map[$table]['label'] . ' ID=' . $id . ' 名称=' . mb_substr((string)($row[$nameCol] ?? ''), 0, 40),
         $table . ':' . $id, ['deleted_at' => ''], ['deleted_at' => date('Y-m-d H:i:s')]);
+    // v18：点评移入回收站时，其照片同步软删（文件保留，恢复时可一并回来）
+    if ($table === 'lesson_review') {
+        require_once __DIR__ . '/review_photo.php';
+        review_photos_soft_delete_for_review($pdo, $id, $by);
+    }
     return [true, '已移入回收站'];
 }
 
@@ -81,6 +86,10 @@ function trash_restore(PDO $pdo, string $table, int $id, string $by = ''): array
     if ($d === false) return [false, '记录不存在'];
     if ((string)$d === '') return [false, '记录不在回收站'];
     $pdo->prepare("UPDATE {$table} SET deleted_at='', deleted_by='' WHERE id=?")->execute([$id]);
+    if ($table === 'lesson_review') {
+        require_once __DIR__ . '/review_photo.php';
+        review_photos_restore_for_review($pdo, $id);
+    }
     log_operation('回收站恢复', $map[$table]['label'] . ' ID=' . $id . ($by !== '' ? ' 操作人=' . $by : ''), $table . ':' . $id);
     return [true, '已恢复'];
 }
@@ -130,6 +139,11 @@ function trash_purge(PDO $pdo, int $days = 30, string $by = ''): array {
     $days = max(1, min(3650, $days));
     $deadline = date('Y-m-d H:i:s', strtotime('-' . $days . ' days'));
     $done = 0; $fail = [];
+    // v18：点评彻底删除前先清理其照片文件与索引行，避免外键残留
+    require_once __DIR__ . '/review_photo.php';
+    foreach ($pdo->query("SELECT id FROM lesson_review WHERE deleted_at<>'' AND deleted_at < " . $pdo->quote($deadline))->fetchAll(PDO::FETCH_COLUMN) as $rid) {
+        review_photos_purge_for_review($pdo, (int)$rid);
+    }
     foreach (array_keys(trash_tables()) as $t) {
         try {
             $st = $pdo->prepare("DELETE FROM {$t} WHERE deleted_at<>'' AND deleted_at < ?");
@@ -138,6 +152,12 @@ function trash_purge(PDO $pdo, int $days = 30, string $by = ''): array {
         } catch (PDOException $e) {
             $fail[] = $t . '：' . substr($e->getMessage(), 0, 80);
         }
+    }
+    // 单独软删的点评照片：超期后清理文件与索引行
+    foreach ($pdo->query("SELECT id,filename,exif_file FROM lesson_review_photo WHERE deleted_at<>'' AND deleted_at < " . $pdo->quote($deadline))->fetchAll(PDO::FETCH_ASSOC) as $pr) {
+        @unlink(UPLOAD_DIR . basename((string)$pr['filename']));
+        @unlink(UPLOAD_DIR . basename((string)$pr['exif_file']));
+        $pdo->prepare("DELETE FROM lesson_review_photo WHERE id=?")->execute([(int)$pr['id']]);
     }
     log_operation('回收站清理', '清理 ' . $days . ' 天前记录 共 ' . $done . ' 条'
         . ($fail ? '；未能删除：' . implode('；', $fail) : '') . ($by !== '' ? ' 操作人=' . $by : ''));

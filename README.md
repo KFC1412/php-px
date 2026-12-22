@@ -989,7 +989,7 @@ php db/backfill_contract_term.php         # 从合同正文回填 start_date / e
 | `UPLOAD_DIR` | `config.php` | `upload/` | 上传目录 |
 | `UPLOAD_IMG_MAX_BYTES` | `config.php` | `20480` | 图片最大 20KB |
 | `FORCE_HTTPS` | `config.php` | `false` | 是否强制 HTTPS |
-| `SCHEMA_VER` | `config.php` | `14` | 库结构版本，与 `PRAGMA user_version` 比对，落后才提示升级 |
+| `SCHEMA_VER` | `config.php` | `18` | 库结构版本，与 `PRAGMA user_version` 比对，落后才提示升级 |
 | `SYNC_AUTOPUSH_REQ` | `config.php` | `false` | 请求收尾是否推送云端同步。云端长期不可用时关闭，避免每个请求白等一次网络超时 |
 | `SYNC_AUTO_MAX_TRIES` | `config.php` | `5` | 同步队列项最大重试次数，达到后后台显示「同步已中断」 |
 | 时区 | `config.php` | `Asia/Shanghai` | `date_default_timezone_set` |
@@ -998,6 +998,15 @@ php db/backfill_contract_term.php         # 从合同正文回填 start_date / e
 所有站点信息（名称、联系方式、备案号等）存储在 `web_setting` 表，通过后台「基础信息」页管理，无需改代码。
 
 ---
+
+### 课后点评照片（2026-12-22，`SCHEMA_VER=18`）
+
+- **流程**：教练提交点评 / 管理员代填 / 已发布点评补传时，可选 1~3 张照片（单条点评最多 9 张，原图 ≤5MB，jpg/png/webp/gif）。共享主机 `post_max_size=8M` / `upload_max_filesize=2M`，因此 `static/js/review_photo.js` 从源片原样复制从 SOI 到 SOS 的整个 JPEG 头（含 APP1 Exif / APP1 XMP / DQT / DHT / SOF，丢弃像素数据，通常几十 KB）作为 `meta_file[]`，并用 canvas 把图片压到 ≤20KB / ≤800px 替换上传。服务端以 `meta_file[]` 为权威源，用 `exif_read_data()` 解析**全部段全部字段**（不裁剪白名单），再解析 XMP 全部属性（含 DJI `drone-dji:*`），按 `RV{排课ID}_{学员ID}_{两位序号}.jpg` 编号落 `upload/`，**一张照片一个 jpg + 一个同名 .json** 保存完整 Exif/XMP 数据。旧版 `exif_json[]` 与压缩图本身只作兜底。
+- **GPS 决策**：EXIF GPS 有效则直接用；若为全零占位（DJI 未记录定位时常见）则自动采用 XMP 的 `drone-dji:GPSLatitude/Longitude`（标注来源）；两者都无则明确显示「GPS 未记录（源片全零占位）」，不再显示误导性的 `0, 0`。页面提供「全部 Exif 详情」折叠区，可逐项核对全部字段。
+- **超限提示**：`config.php::csrf_check()` 会识别 POST 体超过 `post_max_size` 导致 `$_POST` 被 PHP 丢弃的情况，返回 413「上传内容过大」而不是误报「请求已过期或来源不可信」。
+- **存储**：`lesson_review_photo` 只存文件名、Exif 文件名、尺寸、字节、归属与软删状态，不存图片二进制；`db/init.sql` 与 `lib/schema.php` 双源同步。
+- **鉴权**：`upload/.htaccess` 禁止直访 `.json`，原始 Exif 通过 `review_exif.php?photo=<id>` 鉴权读取（教练仅自己点评、家长/学员仅自己孩子、管理员需 `people` 权限）；页面直接展示缩略图与 Exif 摘要（含 GPS），家长/学员端只读无上传入口。
+- **联动与删除**：点评移入回收站/恢复/彻底删除时，照片与同名 JSON 同步软删、恢复或清理；单张照片的「删除」是**硬删除**（`review_photo_delete()` 物理删除 `lesson_review_photo` 行 + jpg + 同名 Exif JSON，不可恢复，操作日志记录文件删除结果）。`config.php` 抽出 `image_compress_jpeg()` 供 `save_image()` 与本功能共用。
 
 ## 常见问题
 

@@ -3,6 +3,7 @@
 require_once __DIR__ . '/header.php';
 require_once __DIR__ . '/../lib/review.php';
 require_once __DIR__ . '/../lib/eval.php';
+require_once __DIR__ . '/../lib/review_photo.php';
 $stu = current_student();
 $pdo = db();
 $sid = (int)$stu['id'];
@@ -105,7 +106,9 @@ $trend   = eval_trend($pdo, $sid);
                 <button type="submit" class="small gray">我已看过</button>
             </form>
             <?php endif; ?>
+            <?= review_photo_block_html($pdo, (int)$r['id'], '', false) ?>
         </div>
     <?php endforeach; endif; ?>
 </div>
+<script src="<?= asset_url('static/js/photo_lightbox.js') ?>"></script>
 <?php require __DIR__ . '/footer.php'; ?>

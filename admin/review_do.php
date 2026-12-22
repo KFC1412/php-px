@@ -2,6 +2,7 @@
 // 课后点评写操作：代填发布 / 移入回收站
 require_once __DIR__ . '/../auth.php';
 require_once __DIR__ . '/../lib/review.php';
+require_once __DIR__ . '/../lib/review_photo.php';
 require_once __DIR__ . '/../lib/trash.php';
 require_admin_login();
 $isPost = $_SERVER['REQUEST_METHOD'] === 'POST';
@@ -15,6 +16,13 @@ if ($act === 'submit' && $isPost) {
     $id = v_post_int('id');
     // 管理员代填：coachId=0 表示跳过「只能填自己」的归属校验
     [$ok, $msg] = review_submit($pdo, $id, v_post('content'), v_post('tags'), 0, (string)$admin['username']);
+    if ($ok && review_photo_has_upload('photos')) {
+        [$pok, $pmsg] = review_photo_upload($pdo, $id, 'photos', 'admin', 0, (string)$admin['username']);
+        if (!$pok) {
+            header('Location: ' . site_url('admin/review.php?msg=photoerr&err=' . rawurlencode('点评已代填，但照片上传失败：' . $pmsg)));
+            exit;
+        }
+    }
     header('Location: ' . site_url('admin/review.php?msg=' . ($ok ? 'ok' : 'err')));
     exit;
 }

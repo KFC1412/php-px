@@ -2,6 +2,7 @@
 // 教练端：课后点评（待填写 / 已发布）
 require_once __DIR__ . '/header.php';
 require_once __DIR__ . '/../lib/review.php';
+require_once __DIR__ . '/../lib/review_photo.php';
 $coach = current_coach();
 $pdo = db();
 $cid = (int)$coach['id'];
@@ -18,9 +19,10 @@ $stat = review_stats($pdo, date('Y-m-d', strtotime('-30 days')), date('Y-m-d'));
 ?>
 <div class="card">
     <h2>课后点评</h2>
-    <?= msg_html('coach.review') ?>
+    <?= (isset($_GET['err']) && $_GET['err'] !== '') ? msg_raw($_GET['err'], 'err') : msg_html('coach.review') ?>
     <div class="msg info">
         每节课结束后请给每位学员写一条点评（30 秒即可）。家长端能看到全文，可以回执与打分；<b>写完不可自行修改</b>，如需更正请联系管理员。<br>
+        可上传现场照片：自动读取源片 Exif 存为同名 JSON，源片压缩 ≤20KB 并按 <b>RV排课ID_学员ID_序号.jpg</b> 编号；已发布点评也可补传。<br>
         常用模板：<span class="muted">今天<u>正手高远球</u>击球点更稳了，<u>步法</u>到位率提升；下次重点练<u>反手过渡</u>。</span>
     </div>
 
@@ -39,7 +41,7 @@ $stat = review_stats($pdo, date('Y-m-d', strtotime('-30 days')), date('Y-m-d'));
                 <b><?= xclean((string)$r['stu_name']) ?></b>
                 <span class="muted">· <?= xclean((string)($r['start_time'] ?? '')) ?> · <?= xclean((string)($r['course_name'] ?? '')) ?></span>
             </div>
-            <form action="<?= site_url('coach/review_do.php') ?>" method="post">
+            <form action="<?= site_url('coach/review_do.php') ?>" method="post" enctype="multipart/form-data">
                 <?= csrf_field() ?>
                 <input type="hidden" name="act" value="submit">
                 <input type="hidden" name="id" value="<?= (int)$r['id'] ?>">
@@ -47,6 +49,10 @@ $stat = review_stats($pdo, date('Y-m-d', strtotime('-30 days')), date('Y-m-d'));
                 <div style="margin-top:6px">
                     <input type="text" name="tags" maxlength="60" placeholder="标签（逗号分隔，可选）：进步明显,专注度高" style="width:60%;display:inline-block">
                     <button type="submit">提交点评</button>
+                </div>
+                <div style="margin-top:6px">
+                    <input type="file" name="photos[]" multiple accept="image/jpeg,image/png,image/webp,image/gif" data-review-photo-input="1" style="font-size:12px;max-width:100%">
+                    <span class="muted" style="font-size:11px">可选 1~3 张现场照片（自动读 Exif、压缩编号）</span>
                 </div>
             </form>
         </div>
@@ -65,7 +71,10 @@ $stat = review_stats($pdo, date('Y-m-d', strtotime('-30 days')), date('Y-m-d'));
                 <?php if ($r['parent_msg'] !== ''): ?><div class="muted" style="font-size:12px">家长：<?= xclean(mb_substr((string)$r['parent_msg'], 0, 30)) ?></div><?php endif; ?></td>
             <td><?= (int)$r['score'] > 0 ? (int)$r['score'] . ' 分' : '—' ?></td>
         </tr>
+        <tr><td colspan="5" style="background:#fafafa"><?= review_photo_block_html($pdo, (int)$r['id'], site_url('coach/review_photo_do.php'), true) ?></td></tr>
         <?php endforeach; endif; ?>
     </table></div>
 </div>
+<script src="<?= asset_url('static/js/review_photo.js') ?>"></script>
+<script src="<?= asset_url('static/js/photo_lightbox.js') ?>"></script>
 <?php require __DIR__ . '/footer.php'; ?>

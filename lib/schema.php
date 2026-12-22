@@ -898,6 +898,27 @@ END;",
         "CREATE INDEX IF NOT EXISTS idx_review_status ON lesson_review(status)",
         "CREATE INDEX IF NOT EXISTS idx_review_coach ON lesson_review(coach_id)",
 
+        // v18：课后点评照片索引。图片本体与 Exif 均为独立文件：
+        //   upload/RV{schedule_id}_{student_id}_{序号}.jpg  （压缩后 ≤20KB）
+        //   upload/RV{schedule_id}_{student_id}_{序号}.json （同名 Exif JSON，含 GPS）
+        // 本表只存索引与展示所需元数据，不存图片二进制。
+        "CREATE TABLE IF NOT EXISTS lesson_review_photo (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            review_id   INTEGER NOT NULL,
+            schedule_id INTEGER NOT NULL DEFAULT 0,
+            student_id  INTEGER NOT NULL DEFAULT 0,
+            filename    TEXT    NOT NULL UNIQUE,
+            exif_file   TEXT    NOT NULL DEFAULT '',   -- 同名 .json 文件名
+            width       INTEGER NOT NULL DEFAULT 0,
+            height      INTEGER NOT NULL DEFAULT 0,
+            bytes       INTEGER NOT NULL DEFAULT 0,
+            uploaded_by TEXT    NOT NULL DEFAULT '',
+            created_at  TEXT    NOT NULL,
+            deleted_at  TEXT    NOT NULL DEFAULT '',
+            FOREIGN KEY (review_id) REFERENCES lesson_review(id)
+        )",
+        "CREATE INDEX IF NOT EXISTS idx_revphoto_review ON lesson_review_photo(review_id)",
+
         // 请假规则（单行表，id 恒为 1）：每月可请假次数、须提前小时数、补课有效期天数
         "CREATE TABLE IF NOT EXISTS leave_policy (
             id            INTEGER PRIMARY KEY CHECK (id = 1),

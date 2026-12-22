@@ -2,6 +2,7 @@
 // 课后点评管理：待填写 / 已发布 / 家长回执 / 满意度评分（管理员可代填）
 require_once __DIR__ . '/header.php';
 require_once __DIR__ . '/../lib/review.php';
+require_once __DIR__ . '/../lib/review_photo.php';
 $pdo = db();
 $pageTitle = '课后点评';
 
@@ -48,7 +49,7 @@ if ($editId > 0) {
 ?>
 <div class="card">
     <h2>课后点评与满意度</h2>
-<?= msg_html('admin.review') ?>
+<?= (isset($_GET['err']) && $_GET['err'] !== '') ? msg_raw($_GET['err'], 'err') : msg_html('admin.review') ?>
     <div class="msg info">
         流程：<b>课程完成</b>（教练结束上课 / 管理员标记已上完）→ 自动生成「待填写」→ 教练在教练端填写 →
         学员端与家长端可见、可回执、可打 1~5 分 → 低分（≤3）在下方筛选并记入操作日志。<br>
@@ -85,7 +86,7 @@ if ($editId > 0) {
 
     <?php if ($editing): ?>
     <div style="border:1px solid #ddd;padding:10px;margin-bottom:12px;background:#fafafa">
-        <form action="<?= site_url('admin/review_do.php') ?>" method="post">
+        <form action="<?= site_url('admin/review_do.php') ?>" method="post" enctype="multipart/form-data">
             <?= csrf_field() ?>
             <input type="hidden" name="act" value="submit">
             <input type="hidden" name="id" value="<?= (int)$editing['id'] ?>">
@@ -95,6 +96,9 @@ if ($editId > 0) {
                 <div class="ctrl"><textarea name="content" rows="4" maxlength="1000" required placeholder="例：今天正手高远球击球点明显提前，步法到位率提升；下次课重点练反手过渡。"><?= xclean((string)$editing['content']) ?></textarea></div></div>
             <div class="form-row"><label>标签</label>
                 <div class="ctrl"><input type="text" name="tags" maxlength="60" placeholder="逗号分隔，如：进步明显,专注度高" value="<?= xclean((string)$editing['tags']) ?>"></div></div>
+            <div class="form-row"><label>现场照片</label>
+                <div class="ctrl"><input type="file" name="photos[]" multiple accept="image/jpeg,image/png,image/webp,image/gif" data-review-photo-input="1" style="font-size:12px">
+                    <span class="muted" style="font-size:11px">可选 1~3 张；自动读 Exif 存为同名 JSON、压缩 ≤20KB 并编号</span></div></div>
             <div class="form-row"><label></label>
                 <div class="ctrl"><button type="submit">代填并发布</button>
                     <a class="btn gray" href="<?= site_url('admin/review.php') ?>">取消</a></div></div>
@@ -147,6 +151,7 @@ if ($editId > 0) {
                    onclick="return confirm('移入回收站？')">删除</a>
             </td>
         </tr>
+        <tr><td colspan="9" style="background:#fafafa"><?= review_photo_block_html($pdo, (int)$r['id'], site_url('admin/review_photo_do.php'), true) ?></td></tr>
         <?php endforeach; endif; ?>
     </table></div>
 
@@ -166,4 +171,6 @@ if ($editId > 0) {
     </table></div>
     <?php endif; ?>
 </div>
+<script src="<?= asset_url('static/js/review_photo.js') ?>"></script>
+<script src="<?= asset_url('static/js/photo_lightbox.js') ?>"></script>
 <?php require __DIR__ . '/footer.php'; ?>

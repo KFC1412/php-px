@@ -79,6 +79,13 @@ function session_boot(): void {
     } elseif (strpos($script, '/parent/') !== false || preg_match('#/(parent_login|parent_login_do)\.php$#', $script)) {
         $sessName = 'PXPARENT';
     }
+    // 根目录的跨端鉴权入口：四端都可能访问，按实际携带的 cookie 选择 session，
+    // 否则管理员登录写的是 PXADMIN、这里却读 PHPSESSID，会永远判定为未登录（403）。
+    if (basename($script) === 'review_exif.php') {
+        foreach (['PXADMIN', 'PXCOACH', 'PXSTU', 'PXPARENT'] as $n) {
+            if (!empty($_COOKIE[$n])) { $sessName = $n; break; }
+        }
+    }
     session_name($sessName);
     session_set_cookie_params([
         'lifetime' => 0,
@@ -177,7 +184,7 @@ if (!defined('DB_FILE')) define('DB_FILE', __DIR__ . '/db/badminton.db');
 // ⚠️ 2026-12-15：库里的 user_version 曾虚高到 6，而结构实际停在「补课字段之前」，
 //    导致自动升级永远不触发。本次同时新增 refund_apply 表与 leave_apply 两个补课列，
 //    版本直接跳到 7，让升级实实在在地跑一次（升级后 user_version 与结构重新对齐）。
-define('SCHEMA_VER', 17);  // v17：移除补课候补池（合并到申请补课）；v16：排课模板班级标记；v15：班级编排（class_group / class_member + schedule.class_id）；v14：学员来源/健康确认、月结锁定、打印留痕、教练可排时段
+define('SCHEMA_VER', 18);  // v18：课后点评照片表 lesson_review_photo（每图独立 jpg + 同名 Exif JSON）；v17：移除补课候补池（合并到申请补课）；v16：排课模板班级标记；v15：班级编排（class_group / class_member + schedule.class_id）；v14：学员来源/健康确认、月结锁定、打印留痕、教练可排时段
 // 上传目录路径
 define('UPLOAD_DIR', __DIR__ . '/upload/');
 // 上传图片最大尺寸（字节）20KB
@@ -285,6 +292,25 @@ function csrf_field() {
 //    现恢复真实校验：token 从 POST 字段或 X-CSRF-Token 头取，用 hash_equals 防时序侧信道。
 //    校验失败统一 403 + 提示页，不回显任何内部信息。
 function csrf_check() {
+    // POST 体超过 post_max_size 时 PHP 会丢弃整个请求体（$_POST/$_FILES 全空），
+    // 若直接落到下面的 CSRF 校验会误报「请求已过期」，先单独识别并给出准确提示。
+    $contentLen = (int)($_SERVER['CONTENT_LENGTH'] ?? 0);
+    $postMaxRaw = (string)ini_get('post_max_size');
+    $unit = strtoupper(substr($postMaxRaw, -1));
+    $postMax = (float)$postMaxRaw * ($unit === 'G' ? 1073741824 : ($unit === 'M' ? 1048576 : ($unit === 'K' ? 1024 : 1)));
+    if ($contentLen > 0 && $postMax > 0 && $contentLen > $postMax && empty($_POST) && empty($_FILES)) {
+        http_response_code(413);
+        header('Content-Type: text/html; charset=utf-8');
+        echo '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>上传内容过大</title></head>'
+           . '<body style="font:14px/1.8 system-ui;padding:40px;color:#333">'
+           . '<h3 style="color:#c00">上传内容过大</h3>'
+           . '<p>本次提交约 ' . round($contentLen / 1048576, 1) . ' MB，超过服务器限制 '
+           . rtrim(rtrim(number_format($postMax / 1048576, 1), '0'), '.') . ' MB，请求已被 PHP 丢弃。</p>'
+           . '<p>请返回上一页刷新后重新选择照片：页面会自动读取源片 Exif 并把照片压缩到 20KB 以内再上传，无需手动压缩。</p>'
+           . '<p><a href="javascript:history.back()">返回上一页</a></p>'
+           . '</body></html>';
+        exit;
+    }
     $expect = (string)csrf_token();
     $got    = (string)($_POST['csrf_token'] ?? ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? ''));
     if ($expect !== '' && $got !== '' && hash_equals($expect, $got)) return;
@@ -500,6 +526,38 @@ function json_out($data, $code = 200) {
     exit;
 }
 
+/**
+ * 通用 JPEG 双循环压缩：先在当前宽度上限下从高质量往低试，仍超标再缩尺寸重来。
+ * 入参 $im 为已铺白底的 GD 图像，函数负责压缩并销毁 $im，返回 JPEG 二进制数据。
+ * 头像/轮播/签名走 save_image()，课后点评照片走 lib/review_photo.php，共用同一策略。
+ */
+function image_compress_jpeg($im, int $limit, int $maxW = 800, int $floorW = 160): string {
+    $data = null;
+    while (true) {
+        $w = imagesx($im); $h = imagesy($im);
+        $cur = $im;
+        if ($w > $maxW) {
+            $newH = max(1, (int)round($h * $maxW / $w));
+            $cur  = imagecreatetruecolor($maxW, $newH);
+            imagecopyresampled($cur, $im, 0, 0, 0, 0, $maxW, $newH, $w, $h);
+        }
+        $ok = null; $last = null;
+        for ($q = 85; $q >= 20; $q -= 5) {
+            ob_start();
+            imagejpeg($cur, null, $q);
+            $d = ob_get_clean();
+            $last = $d;                       // 本尺寸下体积最小的结果，作兜底
+            if (strlen($d) <= $limit) { $ok = $d; break; }
+        }
+        if ($cur !== $im) imagedestroy($cur);
+        if ($ok !== null)            { $data = $ok;   break; }   // 达标
+        if ($maxW <= $floorW)        { $data = $last; break; }   // 已到最小尺寸，取最小结果
+        $maxW = (int)round($maxW * 0.8);
+    }
+    imagedestroy($im);
+    return $data;
+}
+
 // 图片上传处理：校验类型大小并压缩到20KB以内
 // 返回保存后的相对路径，失败抛异常
 function save_image($field) {
@@ -544,38 +602,8 @@ function save_image($field) {
     imagedestroy($im);
     $im = $canvas;
 
-    // ---- 压缩到 UPLOAD_IMG_MAX_BYTES（默认 20KB）以内 ----
-    // 只靠「降质量」并不足以保证达标：高频细节图（树叶、噪点、文字截图）在 800px + 最低质量下
-    // 仍可能超出限额（实测 3000x2000 噪点图 800px/q15 为 41.5KB）。所以做成双循环：
-    //   ①先在当前宽度上限下从高质量往低试，取第一个达标的（体积最小前提下画质最好）；
-    //   ②该宽度下最低质量仍超标，就把宽度乘 0.8 重来，直到达标或触到最小宽度兜底。
-    // 这样无论输入多"难压"，写盘的图片都不会超过限额。
-    $limit  = UPLOAD_IMG_MAX_BYTES;
-    $maxW   = 800;   // 首轮宽度上限（头像等展示位远小于此，够用）
-    $floorW = 160;   // 最小宽度兜底，避免极小图被无限缩小
-    $data   = null;
-    while (true) {
-        $w = imagesx($im); $h = imagesy($im);
-        $cur = $im;
-        if ($w > $maxW) {
-            $newH = max(1, (int)round($h * $maxW / $w));
-            $cur  = imagecreatetruecolor($maxW, $newH);
-            imagecopyresampled($cur, $im, 0, 0, 0, 0, $maxW, $newH, $w, $h);
-        }
-        $ok = null; $last = null;
-        for ($q = 85; $q >= 20; $q -= 5) {
-            ob_start();
-            imagejpeg($cur, null, $q);
-            $d = ob_get_clean();
-            $last = $d;                       // 本尺寸下体积最小的结果，作兜底
-            if (strlen($d) <= $limit) { $ok = $d; break; }
-        }
-        if ($cur !== $im) imagedestroy($cur);
-        if ($ok !== null)            { $data = $ok;   break; }   // 达标
-        if ($maxW <= $floorW)        { $data = $last; break; }   // 已到最小尺寸，取最小结果
-        $maxW = (int)round($maxW * 0.8);
-    }
-    imagedestroy($im);
+    // 压缩到 UPLOAD_IMG_MAX_BYTES（默认 20KB）以内，策略见 image_compress_jpeg()
+    $data = image_compress_jpeg($im, UPLOAD_IMG_MAX_BYTES, 800, 160);
     file_put_contents($dst, $data);
 
     // 兜底校验：万一仍超出（理论上不会），宁可报错也不要落一个超大文件进站
