@@ -100,7 +100,7 @@ $msg = $_GET['msg'] ?? '';
 
 <div class="mode-card">
   <h3>维护页文案自定义</h3>
-  <p class="desc">自定义访客在维护期间看到的页面标题与正文。<b>留空 = 使用系统默认文案</b>。正文支持 <code>{site}</code> 占位符，显示时会替换为站点名称。</p>
+  <p class="desc">自定义访客在维护期间看到的页面标题与正文。<b>留空 = 使用系统默认文案</b>。正文支持 <code>{site}</code> 占位符（显示时替换为站点名称），<b>回车换行会在维护页原样显示</b>。</p>
   <form method="post" action="<?= site_url('admin/system_mode_do.php') ?>">
     <?= csrf_field() ?>
     <input type="hidden" name="mode" value="maintenance_text">
@@ -110,7 +110,7 @@ $msg = $_GET['msg'] ?? '';
              placeholder="系统维护中" style="width:100%;max-width:420px;padding:7px 10px;border:1px solid #d9dce0;border-radius:8px">
     </div>
     <div style="margin-bottom:12px">
-      <label style="font-size:13px;display:block;margin-bottom:6px">页面正文（≤500 字，支持 {site} 占位符）</label>
+      <label style="font-size:13px;display:block;margin-bottom:6px">页面正文（≤500 字，支持 {site} 占位符与换行）</label>
       <textarea name="message" maxlength="500" rows="3"
                 placeholder="默认：{site}正在进行系统升级维护，暂时无法访问，请稍后再来。"
                 style="width:100%;max-width:640px;padding:7px 10px;border:1px solid #d9dce0;border-radius:8px;resize:vertical"><?= xclean(site_config('maintenance_message')) ?></textarea>

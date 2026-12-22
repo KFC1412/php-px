@@ -183,10 +183,13 @@ if (!function_exists('maintenance_guard')) {
         } catch (Throwable $e) { $custTitle = ''; $custMsg = ''; }
         // 生效标题与正文：自定义优先，回退默认；{site} 占位符替换为站点名。
         // 转义在计算处一次定型：自定义文案按纯文本整体转义（管理员输入不允许 HTML）；
-        // 默认文案里站点名先转义、<br> 作为固定标记保留（渲染处直接输出，不再二次处理）。
+        // 转义【之后】再把换行符转成 <br> —— 顺序不能颠倒，否则用户输入里的 <br> 会被当成真 HTML 执行（XSS）。
+        // 兼容 CRLF / LF / CR 三种换行；默认文案里站点名先转义、<br> 作为固定标记保留。
         $showTitle = $custTitle !== '' ? $custTitle : '系统维护中';
         if ($custMsg !== '') {
-            $showMsgHtml = htmlspecialchars(str_replace('{site}', $siteName, $custMsg), ENT_QUOTES, 'UTF-8');
+            $s = str_replace('{site}', $siteName, $custMsg);
+            $s = htmlspecialchars($s, ENT_QUOTES, 'UTF-8');
+            $showMsgHtml = preg_replace("/\r\n|\r|\n/", '<br>', $s);
         } else {
             $showMsgHtml = htmlspecialchars($siteName, ENT_QUOTES, 'UTF-8') . '正在进行系统升级维护，<br>暂时无法访问，请稍后再来。';
         }
